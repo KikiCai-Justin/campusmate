@@ -1,0 +1,30 @@
+# 虚拟环境
+.venv/
+venv/
+
+# 密钥与配置（真实密钥只放本地，绝不入库）
+.env
+.streamlit/secrets.toml
+
+# SQLite 数据库与备份
+*.db
+*.db.bak
+
+# Python 缓存
+__pycache__/
+*.pyc
+*.pyo
+.pytest_cache/
+
+# SQLite 运行时临时文件（WAL 模式 / 事务日志，可能含真实数据）
+*.db-journal
+*.db-wal
+*.db-shm
+
+# 本地工作数据与临时文件（不提交到公开仓库）
+.workbuddy/
+*.tmp
+*.swp
+*.log
+Thumbs.db
+.DS_Store
