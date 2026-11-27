@@ -33,6 +33,36 @@ _CSS = """
 .cm-list { margin: 4px 0 0; padding-left: 0; list-style: none; }
 .cm-list li { padding: 5px 0; border-bottom: 1px solid #F0F1F5; font-size: .92rem; color: #3A4050; }
 .cm-list li:last-child { border-bottom: none; }
+
+/* 周课程表：星期 × 时间 网格 */
+.cm-week-grid {
+    display: grid;
+    grid-template-columns: 52px repeat(7, minmax(76px, 1fr));
+    gap: 1px;
+    background: #E8EAF0;
+    border: 1px solid #E8EAF0;
+    border-radius: 10px;
+    overflow: hidden;
+    margin: 12px 0 4px;
+}
+.cm-wg-head {
+    background: #F7F8FC; color: #4F46E5; font-weight: 600;
+    font-size: .82rem; text-align: center; padding: 9px 2px;
+}
+.cm-wg-time {
+    background: #F7F8FC; color: #9298A8; font-size: .72rem;
+    text-align: center; padding: 4px 2px;
+}
+.cm-wg-cell { background: #fff; min-height: 28px; }
+.cm-wg-item {
+    position: relative; z-index: 2;
+    border-radius: 5px; padding: 5px 6px; margin: 1px;
+    font-size: .76rem; line-height: 1.35; overflow: hidden;
+}
+.cm-wg-item.course { background: #EEF2FF; border-left: 3px solid #4F46E5; color: #312E81; }
+.cm-wg-item.event  { background: #FFF4E6; border-left: 3px solid #EA580C; color: #7C2D12; }
+.cm-wg-name { font-weight: 600; display: block; }
+.cm-wg-meta { color: #6B7280; font-size: .7rem; display: block; }
 </style>
 """
 

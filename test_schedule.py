@@ -186,6 +186,9 @@ def test_schedule_page_delete_two_step(testdb):
     from streamlit.testing.v1 import AppTest
     row = db.insert_schedule("高等数学", 1, "08:00", "09:40")
     at = AppTest.from_string(_app_source(), default_timeout=20).run()
+    # 默认展示课程表，编辑/删除入口在「列表」视图
+    at.get_by_key("sch_view").set_value("list")
+    at = at.run()
     labels = [b.label for b in at.button]
     assert any("🗑️ 删除" in (l or "") for l in labels)
     assert not any("确认删除" in (l or "") for l in labels)
@@ -200,8 +203,68 @@ def test_schedule_page_delete_two_step(testdb):
     assert db.get_schedule(row["course_id"]) is not None  # 取消不删
 
     at = AppTest.from_string(_app_source(), default_timeout=20).run()
+    at.get_by_key("sch_view").set_value("list")
+    at = at.run()
     at.get_by_key(f"sch_del_{row['course_id']}").set_value(True)
     at = at.run()
     at.get_by_key(f"sch_confirm_del_{row['course_id']}").set_value(True)
     at = at.run()
     assert db.get_schedule(row["course_id"]) is None  # 确认后删除
+
+
+# ---------- 周课程表呈现 ----------
+
+def test_week_grid_places_course_by_weekday_and_time(testdb):
+    """课程块按真实星期与起止时间落位，并跨满所需格数。"""
+    from pages.schedule import _build_week_grid_html
+
+    row = db.insert_schedule("高等数学", 1, "08:00", "09:40", "course", "教三-201")
+    h = _build_week_grid_html([row])
+    # 星期一 → 第 2 列；08:00 是第 2 行；100 分钟向上取整为 4 格（30 分钟/格）
+    assert 'grid-column:2;grid-row:2 / span 4' in h
+    assert "高等数学" in h
+    assert "08:00–09:40" in h
+    assert "教三-201" in h
+
+
+def test_week_grid_event_on_friday_evening(testdb):
+    """晚间日程会把时间轴扩展到真实结束时刻，且落在星期五列。"""
+    from pages.schedule import _build_week_grid_html
+
+    row = db.insert_schedule("英语角", 5, "19:00", "20:00", "event")
+    h = _build_week_grid_html([row])
+    assert 'grid-column:6;' in h          # 星期五 → 第 6 列
+    assert 'class="cm-wg-item event"' in h
+    assert "英语角" in h
+
+
+def test_week_grid_escapes_database_text(testdb):
+    """数据库里的文本拼进 HTML 前必须转义，防止注入。"""
+    from pages.schedule import _build_week_grid_html
+
+    row = db.insert_schedule("<script>alert(1)</script>", 3, "10:00", "11:00")
+    h = _build_week_grid_html([row])
+    assert "<script>" not in h
+    assert "&lt;script&gt;" in h
+
+
+def test_week_grid_empty_rows_returns_empty_html():
+    from pages.schedule import _build_week_grid_html
+    assert _build_week_grid_html([]) == ""
+
+
+def test_schedule_page_defaults_to_grid_view(testdb):
+    """页面默认呈现课程表，且切换后可回到列表视图。"""
+    from streamlit.testing.v1 import AppTest
+
+    db.insert_schedule("高等数学", 1, "08:00", "09:40", "course")
+    at = AppTest.from_string(_app_source(), default_timeout=20).run()
+    assert not at.exception, [str(e.value) for e in at.exception]
+    assert at.get_by_key("sch_view").value == "grid"
+    assert any("本周课程表" in m.value for m in at.markdown)
+    assert any("高等数学" in m.value for m in at.markdown)
+
+    at.get_by_key("sch_view").set_value("list")
+    at = at.run()
+    assert not at.exception, [str(e.value) for e in at.exception]
+    assert any("✏️ 编辑" in (b.label or "") for b in at.button)

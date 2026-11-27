@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 import html
+import math
 
 import streamlit as st
 
@@ -175,6 +176,87 @@ def _render_schedule_item(row: dict) -> None:
                     _show_error("修改", exc)
 
 
+# ============ 周课程表视图 ============
+
+_SLOT_MINUTES = 30
+
+
+def _time_to_minutes(hhmm: str) -> int:
+    """把 HH:MM 转为当天分钟数（数据层已保证格式合法且结束晚于开始）。"""
+    hour, minute = map(int, hhmm.split(":"))
+    return hour * 60 + minute
+
+
+def _build_week_grid_html(rows: list[dict]) -> str:
+    """把真实日程拼成「星期 × 时间」课程表 HTML。
+
+    时间轴以 30 分钟为一格，范围按真实数据动态展开，但至少覆盖 08:00-18:00。
+    课程块按真实起止时间落位并跨格，块内标注的时间始终与数据库一致。
+    所有来自数据库的文本都会 html.escape()，防止注入。
+    """
+    if not rows:
+        return ""
+
+    starts = [_time_to_minutes(r["start_time"]) for r in rows]
+    ends = [_time_to_minutes(r["end_time"]) for r in rows]
+
+    # 时间轴对齐到整点（偶数格），至少覆盖 08:00-18:00
+    min_slot = min(min(starts) // _SLOT_MINUTES, 16)
+    max_slot = max(math.ceil(max(ends) / _SLOT_MINUTES), 36)
+    min_slot = (min_slot // 2) * 2
+    max_slot = ((max_slot + 1) // 2) * 2
+    min_slot = max(0, min_slot)
+    max_slot = min(48, max_slot)  # 不越过 24:00
+    if max_slot <= min_slot:
+        max_slot = min_slot + 2
+
+    parts = ['<div class="cm-week-grid">']
+    parts.append('<div class="cm-wg-head">时间</div>')
+    for weekday in range(1, 8):
+        parts.append(f'<div class="cm-wg-head">{WEEKDAY_CN[weekday]}</div>')
+
+    for slot in range(min_slot, max_slot):
+        minute = slot * _SLOT_MINUTES
+        if minute % 60 == 0:
+            parts.append(
+                f'<div class="cm-wg-time" style="grid-row: span 2">{minute // 60:02d}:00</div>'
+            )
+        # 半点行的第 1 列已被整点时间标签跨行占据，只需补 7 个星期格
+        for _ in range(7):
+            parts.append('<div class="cm-wg-cell"></div>')
+
+    for row in sorted(rows, key=lambda x: (x["weekday"], x["start_time"])):
+        start = _time_to_minutes(row["start_time"])
+        end = _time_to_minutes(row["end_time"])
+        row_start = 2 + (start // _SLOT_MINUTES - min_slot)
+        row_span = max(1, math.ceil((end - start) / _SLOT_MINUTES))
+        kind = row["kind"] if row["kind"] in ("course", "event") else "event"
+        name = html.escape(row["name"])
+        meta = f"{html.escape(row['start_time'])}–{html.escape(row['end_time'])}"
+        if row.get("location"):
+            meta += f" · {html.escape(row['location'])}"
+        parts.append(
+            f'<div class="cm-wg-item {kind}" '
+            f'style="grid-column:{row["weekday"] + 1};'
+            f'grid-row:{row_start} / span {row_span}">'
+            f'<span class="cm-wg-name">{name}</span>'
+            f'<span class="cm-wg-meta">{meta}</span></div>'
+        )
+
+    parts.append("</div>")
+    return "".join(parts)
+
+
+def _render_week_grid(rows: list[dict]) -> None:
+    """渲染周课程表（数据全部来自 SQLite）。"""
+    st.markdown("#### 本周课程表")
+    st.caption(
+        "按真实时间落位（30 分钟一格）：📚 蓝底为课程，📌 橙底为日程。"
+        "需要编辑或删除时请切换到「列表」。"
+    )
+    st.markdown(_build_week_grid_html(rows), unsafe_allow_html=True)
+
+
 # ============ 页面入口 ============
 
 def schedule_page() -> None:
@@ -198,6 +280,19 @@ def schedule_page() -> None:
         st.info("还没有课程或日程，点击上方「添加课程 / 日程」创建第一条吧。")
         return
 
+    view = st.radio(
+        "查看方式", options=("grid", "list"),
+        format_func=lambda v: "📅 课程表" if v == "grid" else "📋 列表",
+        horizontal=True, key="sch_view",
+    )
+    if view == "grid":
+        _render_week_grid(rows)
+    else:
+        _render_list(rows)
+
+
+def _render_list(rows: list[dict]) -> None:
+    """按星期分组的卡片列表，保留编辑与删除入口。"""
     filter_kind = st.radio(
         "筛选", options=("all", "course", "event"),
         format_func=lambda k: {"all": "全部", "course": "仅课程", "event": "仅日程"}[k],
