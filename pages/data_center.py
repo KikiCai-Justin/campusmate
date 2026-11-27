@@ -64,6 +64,11 @@ def _render_import() -> None:
 
     raw = uploaded.getvalue()
     file_id = hashlib.sha256(raw).hexdigest()[:12]
+    # widget 对应的 session_state 只能在它实例化之前修改，否则 Streamlit 会抛
+    # StreamlitWidgetAlreadyInstantiatedError。导入成功后的重置用普通标记，
+    # 在下一轮 rerun 的这里（checkbox 尚未实例化）统一处理。
+    if st.session_state.pop("dc_reset_confirm", False):
+        st.session_state["dc_confirm"] = False
     # 换了备份包就撤销上一次勾选，避免误把新数据写入当前库。
     if st.session_state.get("dc_last_file") != file_id:
         st.session_state["dc_last_file"] = file_id
@@ -94,7 +99,8 @@ def _render_import() -> None:
         except Exception as exc:
             notify_error("导入", str(exc))
             return
-        st.session_state["dc_confirm"] = False
+        # 不能直接改 dc_confirm：本轮 checkbox 已实例化，赋值会触发 Streamlit 错误。
+        st.session_state["dc_reset_confirm"] = True
         notify_success("导入", f"新增 {result['total_inserted']} 条记录（{MODE_CN[mode]}）")
         st.rerun()
 

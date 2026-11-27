@@ -306,3 +306,41 @@ def test_data_center_page_renders(testdb):
     assert "数据管理" in text
     assert "导出数据压缩包" in text
     assert not at.success  # 未上传文件时不应出现成功提示
+
+
+def test_import_button_does_not_break_widget_state(testdb, tmp_path, monkeypatch):
+    """回归：导入成功后不能在按钮回调里改 checkbox 的 session_state。
+
+    旧实现会在写入后抛 StreamlitWidgetAlreadyInstantiatedError（云端实测）。
+    正确做法是设置普通标记，在下一轮 rerun 的 widget 实例化之前重置。
+    """
+    _seed()
+    raw, _ = dt.create_bundle_bytes()
+
+    cloud = tmp_path / "cloud_app.db"
+    monkeypatch.setattr(db, "DB_PATH", cloud)
+    db.init_db(cloud)
+
+    source = (
+        "import streamlit as st\n"
+        "from pages.data_center import data_center_page\n"
+        "data_center_page()\n"
+    )
+    at = AppTest.from_string(source, default_timeout=30).run()
+    assert not at.exception, [str(e.value) for e in at.exception]
+
+    at.file_uploader[0].set_value(("backup.zip", raw, "application/zip"))
+    at.run()
+    assert not at.exception, [str(e.value) for e in at.exception]
+
+    at.checkbox[0].set_value(True)
+    at.run()
+    assert not at.exception, [str(e.value) for e in at.exception]
+
+    at.button[0].click()
+    at.run()
+    assert not at.exception, [str(e.value) for e in at.exception]
+    assert [row["title"] for row in db.fetch_tasks()] == ["高数作业"]
+    # 重置标记已在下一轮被消费，确认勾选也已撤销
+    assert not at.session_state["dc_confirm"]
+    assert "dc_reset_confirm" not in at.session_state
