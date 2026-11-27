@@ -211,13 +211,23 @@ def test_report_page_empty_state(testdb):
 
 
 def test_report_page_with_real_data(testdb):
+    """页面渲染测试：日期基于 today 动态生成，避免硬编码日期跨天后失效。"""
     from streamlit.testing.v1 import AppTest
-    db.insert_study_session(90, "2026-11-26", "高数")
+    # 页面内部用 date.today() 统计，因此测试数据必须对齐"今天"，否则跨天即失败
+    today = date.today()
+    day = today.isoformat()
+    overdue_day = (today - timedelta(days=3)).isoformat()
+    created_day = (today - timedelta(days=1)).isoformat()
+    db.insert_study_session(90, day, "高数")
     with db.connect(testdb) as conn:
         conn.execute(
             "INSERT INTO tasks (title, status, created_at, completed_at, deadline) VALUES "
-            "('完成的任务', 'done', '2026-11-26T08:00:00', '2026-11-26T10:00:00', '2026-11-26T20:00:00'), "
-            "('逾期的任务', 'todo', '2026-11-20T08:00:00', NULL, '2026-11-25T20:00:00')"
+            "('完成的任务', 'done', ?, ?, ?), "
+            "('逾期的任务', 'todo', ?, NULL, ?)",
+            (
+                f"{created_day}T08:00:00", f"{day}T10:00:00", f"{day}T20:00:00",
+                f"{overdue_day}T08:00:00", f"{overdue_day}T20:00:00",
+            ),
         )
     at = AppTest.from_string(_app_source(), default_timeout=20).run()
     assert not at.exception, [str(e.value) for e in at.exception]

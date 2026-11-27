@@ -9,6 +9,7 @@
 
 from __future__ import annotations
 
+import re
 import sqlite3
 from contextlib import contextmanager
 from datetime import datetime
@@ -22,6 +23,10 @@ SCHEMA_PATH = Path(__file__).resolve().parent / "schema.sql"
 TASK_UPDATABLE_FIELDS = ("title", "description", "deadline", "priority", "status")
 VALID_PRIORITIES = ("low", "medium", "high")
 VALID_STATUSES = ("todo", "done")
+
+# 日程白名单：update_schedule_by_id 只允许更新这些字段。
+SCHEDULE_UPDATABLE_FIELDS = ("kind", "name", "weekday", "start_time", "end_time", "location", "note")
+VALID_SCHEDULE_KINDS = ("course", "event")
 
 
 @contextmanager
@@ -135,6 +140,58 @@ def fetch_schedule(weekday: int | None = None, kind: str | None = None) -> list[
     )
 
 
+def get_schedule(course_id: int) -> dict | None:
+    """按 ID 查询单条课程/日程；不存在返回 None。"""
+    rows = query("SELECT * FROM courses WHERE course_id = ?", (course_id,))
+    return rows[0] if rows else None
+
+
+# ============ 日程校验（纯函数，无副作用） ============
+
+def _validate_hhmm(value) -> str | None:
+    """校验 'HH:MM' 文本（00:00-23:59），返回 None 表示通过。"""
+    if not isinstance(value, str):
+        return "时间必须是 HH:MM 文本"
+    matched = re.fullmatch(r"(\d{1,2}):(\d{2})", value.strip())
+    if not matched:
+        return "时间格式应为 HH:MM（例如 19:00）"
+    hour, minute = int(matched.group(1)), int(matched.group(2))
+    if hour > 23 or minute > 59:
+        return "时间无效：小时须 0-23、分钟须 0-59"
+    return None
+
+
+def validate_schedule(
+    kind: str, name: str, weekday, start_time: str, end_time: str,
+    location: str | None = None, note: str | None = None,
+) -> str | None:
+    """校验课程/日程字段，返回 None 表示通过，否则返回中文错误说明。"""
+    if kind not in VALID_SCHEDULE_KINDS:
+        return f"类型必须是 {', '.join(VALID_SCHEDULE_KINDS)} 之一"
+    if not isinstance(name, str) or not name.strip():
+        return "名称不能为空"
+    if len(name.strip()) > 100:
+        return "名称不能超过 100 个字符"
+    if isinstance(weekday, bool) or not isinstance(weekday, int) or not 1 <= weekday <= 7:
+        return "星期必须是 1-7 的整数（1=星期一，7=星期日）"
+    err = _validate_hhmm(start_time)
+    if err:
+        return "开始时间：" + err
+    err = _validate_hhmm(end_time)
+    if err:
+        return "结束时间：" + err
+    # 只允许同一天内 start < end；跨午夜课程第一版不支持，如实拒绝
+    sh, sm = map(int, start_time.strip().split(":"))
+    eh, em = map(int, end_time.strip().split(":"))
+    if sh * 60 + sm >= eh * 60 + em:
+        return "结束时间必须晚于开始时间（暂不支持跨午夜）"
+    if location is not None and not isinstance(location, str):
+        return "地点必须是文本"
+    if note is not None and not isinstance(note, str):
+        return "备注必须是文本"
+    return None
+
+
 # ============ 写操作（已实现） ============
 
 def execute(sql: str, params=()) -> dict:
@@ -221,6 +278,72 @@ def delete_task(task_id: int) -> bool:
     if not isinstance(task_id, int) or task_id <= 0:
         raise ValueError("任务 ID 无效")
     return execute("DELETE FROM tasks WHERE task_id = ?", (task_id,))["rowcount"] > 0
+
+
+# ============ 课程与日程写操作 ============
+
+def insert_schedule(
+    name: str, weekday: int, start_time: str, end_time: str,
+    kind: str = "course", location: str | None = None, note: str | None = None,
+) -> dict:
+    """创建课程/日程，返回含真实 course_id 的完整行；校验失败抛 ValueError。"""
+    error = validate_schedule(kind, name, weekday, start_time, end_time, location, note)
+    if error:
+        raise ValueError(error)
+    cur = execute(
+        "INSERT INTO courses (kind, name, weekday, start_time, end_time, location, note) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?)",
+        (kind, name.strip(), weekday, start_time.strip(), end_time.strip(), location, note),
+    )
+    row = get_schedule(cur["lastrowid"])
+    assert row is not None
+    return row
+
+
+def update_schedule_by_id(course_id: int, changes: dict) -> dict | None:
+    """按白名单更新课程/日程字段；不存在返回 None；校验失败抛 ValueError。"""
+    if isinstance(course_id, bool) or not isinstance(course_id, int) or course_id <= 0:
+        raise ValueError("日程 ID 无效")
+    if not changes:
+        raise ValueError("没有需要更新的字段")
+    unknown = set(changes) - set(SCHEDULE_UPDATABLE_FIELDS)
+    if unknown:
+        raise ValueError("不允许更新字段：" + ", ".join(sorted(unknown)))
+
+    current = get_schedule(course_id)
+    if current is None:
+        return None
+    merged = {k: current[k] for k in SCHEDULE_UPDATABLE_FIELDS}
+    merged.update(changes)
+    error = validate_schedule(
+        merged["kind"], merged["name"], merged["weekday"],
+        merged["start_time"], merged["end_time"], merged["location"], merged["note"],
+    )
+    if error:
+        raise ValueError(error)
+
+    fields = list(changes)
+    values = [changes[name] for name in fields]
+    if "name" in changes:
+        values[fields.index("name")] = changes["name"].strip()
+    for key in ("start_time", "end_time"):
+        if key in changes:
+            values[fields.index(key)] = changes[key].strip()
+    assignments = ", ".join(f"{name} = ?" for name in fields)
+    with connect() as conn:
+        cur = conn.execute(
+            f"UPDATE courses SET {assignments} WHERE course_id = ?", values + [course_id]
+        )
+        if cur.rowcount == 0:
+            return None
+    return get_schedule(course_id)
+
+
+def delete_schedule(course_id: int) -> bool:
+    """按 ID 删除课程/日程，返回是否真的删掉一行。"""
+    if isinstance(course_id, bool) or not isinstance(course_id, int) or course_id <= 0:
+        raise ValueError("日程 ID 无效")
+    return execute("DELETE FROM courses WHERE course_id = ?", (course_id,))["rowcount"] > 0
 
 
 # ============ 对话历史 ============

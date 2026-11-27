@@ -12,7 +12,7 @@ from __future__ import annotations
 import streamlit as st
 
 from database import db
-from pages import chat, home, placeholder, report, tasks_center
+from pages import chat, home, report, schedule, tasks_center
 from pages.ui import inject_css
 
 st.set_page_config(
@@ -37,7 +37,7 @@ pg = st.navigation(
     [
         st.Page(home.home_page, title="首页", icon=":material/home:", url_path="home", default=True),
         st.Page(chat.chat_page, title="AI 助手", icon=":material/smart_toy:", url_path="assistant"),
-        st.Page(placeholder.schedule_page, title="日程管理", icon=":material/calendar_month:", url_path="schedule"),
+        st.Page(schedule.schedule_page, title="日程管理", icon=":material/calendar_month:", url_path="schedule"),
         st.Page(tasks_center.tasks_center_page, title="任务中心", icon=":material/task_alt:", url_path="tasks"),
         st.Page(report.report_page, title="学习报告", icon=":material/bar_chart:", url_path="report"),
     ],

@@ -1,0 +1,207 @@
+"""日程管理模块自动化测试（SQLite 真实落库 + AppTest 页面渲染）。
+
+运行：.venv/Scripts/python.exe -m pytest test_schedule.py -v
+所有测试使用临时数据库，不触碰 campusmate.db。
+"""
+
+import pytest
+
+from database import db
+
+
+@pytest.fixture
+def testdb(tmp_path, monkeypatch):
+    """每个测试独立一个临时库，并让 db 模块指向它。"""
+    path = tmp_path / "test_schedule.db"
+    monkeypatch.setattr(db, "DB_PATH", path)
+    db.init_db(path)
+    return path
+
+
+# ---------- 数据层：增 ----------
+
+def test_insert_schedule_persists_all_fields(testdb):
+    row = db.insert_schedule("高等数学", 1, "08:00", "09:40", "course", "教三-201", "周一上午")
+    assert row["course_id"] > 0
+    assert row["kind"] == "course"
+    assert row["name"] == "高等数学"
+    assert row["weekday"] == 1
+    assert row["start_time"] == "08:00"
+    assert row["end_time"] == "09:40"
+    assert row["location"] == "教三-201"
+    assert row["note"] == "周一上午"
+    assert db.get_schedule(row["course_id"]) == row
+
+
+def test_insert_schedule_defaults(testdb):
+    row = db.insert_schedule("英语角", 5, "19:00", "20:00", "event")
+    assert row["kind"] == "event"
+    assert row["location"] is None
+    assert row["note"] is None
+
+
+def test_insert_rejects_invalid_input(testdb):
+    bad_cases = [
+        (dict(name="", weekday=1, start_time="08:00", end_time="09:00"), "名称不能为空"),
+        (dict(name="x", weekday=0, start_time="08:00", end_time="09:00"), "星期"),
+        (dict(name="x", weekday=8, start_time="08:00", end_time="09:00"), "星期"),
+        (dict(name="x", weekday=1, start_time="25:00", end_time="09:00"), "开始时间"),
+        (dict(name="x", weekday=1, start_time="08:00", end_time="09:00", kind="bad"), "类型"),
+    ]
+    for kwargs, expect in bad_cases:
+        with pytest.raises(ValueError, match=expect):
+            db.insert_schedule(**kwargs)
+
+
+def test_insert_rejects_end_before_start(testdb):
+    with pytest.raises(ValueError, match="结束时间必须晚于开始时间"):
+        db.insert_schedule("无效课程", 1, "10:00", "09:00")
+    with pytest.raises(ValueError, match="结束时间必须晚于开始时间"):
+        db.insert_schedule("零时长", 1, "10:00", "10:00")
+
+
+def test_insert_rejects_cross_midnight(testdb):
+    """第一版不支持跨午夜，如实拒绝，不静默生成错误数据。"""
+    with pytest.raises(ValueError, match="暂不支持跨午夜"):
+        db.insert_schedule("夜课", 6, "23:00", "01:00")
+
+
+# ---------- 数据层：查 ----------
+
+def test_fetch_schedule_filters(testdb):
+    db.insert_schedule("高数", 1, "08:00", "09:00", "course")
+    db.insert_schedule("英语", 1, "10:00", "11:00", "course")
+    db.insert_schedule("社团", 3, "19:00", "20:00", "event")
+    assert len(db.fetch_schedule()) == 3
+    assert len(db.fetch_schedule(weekday=1)) == 2
+    assert len(db.fetch_schedule(kind="event")) == 1
+    assert len(db.fetch_schedule(weekday=1, kind="course")) == 2
+
+
+def test_get_schedule_missing_returns_none(testdb):
+    assert db.get_schedule(999) is None
+
+
+# ---------- 数据层：改 ----------
+
+def test_update_schedule_fields(testdb):
+    row = db.insert_schedule("高数", 1, "08:00", "09:00", "course", "教三-201")
+    updated = db.update_schedule_by_id(row["course_id"], {
+        "name": "高等数学", "end_time": "09:40", "location": "教三-301",
+    })
+    assert updated["name"] == "高等数学"
+    assert updated["end_time"] == "09:40"
+    assert updated["location"] == "教三-301"
+    assert updated["weekday"] == 1  # 未改字段保持不变
+
+
+def test_update_rejects_unknown_field_and_bad_value(testdb):
+    row = db.insert_schedule("高数", 1, "08:00", "09:00")
+    with pytest.raises(ValueError, match="不允许更新字段"):
+        db.update_schedule_by_id(row["course_id"], {"course_id": 999})
+    with pytest.raises(ValueError, match="星期"):
+        db.update_schedule_by_id(row["course_id"], {"weekday": 9})
+
+
+def test_update_missing_returns_none(testdb):
+    assert db.update_schedule_by_id(999, {"name": "x"}) is None
+
+
+def test_update_partial_failure_rolls_back(testdb):
+    """部分字段非法时整体回滚，原数据不变。"""
+    row = db.insert_schedule("高数", 1, "08:00", "09:00", "course", "教三-201")
+    with pytest.raises(ValueError):
+        db.update_schedule_by_id(row["course_id"], {"name": "新名字", "end_time": "01:00"})
+    assert db.get_schedule(row["course_id"])["name"] == "高数"
+
+
+# ---------- 数据层：删 ----------
+
+def test_delete_schedule(testdb):
+    row = db.insert_schedule("高数", 1, "08:00", "09:00")
+    assert db.delete_schedule(row["course_id"]) is True
+    assert db.get_schedule(row["course_id"]) is None
+    assert db.fetch_schedule() == []
+
+
+def test_delete_missing_returns_false(testdb):
+    assert db.delete_schedule(999) is False
+
+
+# ---------- 与 AI 工具联动：真实数据被 get_calendar / get_free_time 读取 ----------
+
+def test_schedule_data_feeds_agent_tools(testdb):
+    """新增课程后，Agent 的 get_calendar 与 get_free_time 应读到真实数据。"""
+    from agent.tools import call_tool
+
+    db.insert_schedule("高数课", 1, "08:00", "10:00", "course")
+    cal = call_tool("get_calendar", {})
+    assert cal["ok"] is True
+    assert any(item["name"] == "高数课" for item in cal["data"])
+
+    free = call_tool("get_free_time", {"date": "2026-11-30", "start": "09:00", "end": "12:00"})
+    assert free["ok"] is True
+    # 2026-11-30 是星期一，课程 08:00-10:00 与窗口 09:00-12:00 重叠 60 分钟
+    assert free["data"]["busy_minutes"] == 60
+    assert free["data"]["free_minutes"] == 120
+
+
+# ---------- 页面渲染（AppTest） ----------
+
+def _app_source() -> str:
+    return (
+        "import streamlit as st\n"
+        "from pages.schedule import schedule_page\n"
+        "schedule_page()\n"
+    )
+
+
+def test_schedule_page_empty_state(testdb):
+    from streamlit.testing.v1 import AppTest
+    at = AppTest.from_string(_app_source(), default_timeout=20).run()
+    assert not at.exception, [str(e.value) for e in at.exception]
+    assert at.title[0].value == "日程管理"
+    assert any("还没有课程或日程" in i.value for i in at.info)
+
+
+def test_schedule_page_with_real_data(testdb):
+    from streamlit.testing.v1 import AppTest
+    db.insert_schedule("高等数学", 1, "08:00", "09:40", "course", "教三-201")
+    db.insert_schedule("英语角", 5, "19:00", "20:00", "event")
+    at = AppTest.from_string(_app_source(), default_timeout=20).run()
+    assert not at.exception, [str(e.value) for e in at.exception]
+    all_text = "\n".join(
+        str(getattr(e, "value", ""))
+        for attr in ("title", "markdown", "caption", "subheader", "info")
+        for e in getattr(at, attr, [])
+    )
+    assert "高等数学" in all_text
+    assert "英语角" in all_text
+    assert "星期一" in all_text
+    assert "星期五" in all_text
+
+
+def test_schedule_page_delete_two_step(testdb):
+    """UI 层：点删除只进入确认态，确认后才真正删除。"""
+    from streamlit.testing.v1 import AppTest
+    row = db.insert_schedule("高等数学", 1, "08:00", "09:40")
+    at = AppTest.from_string(_app_source(), default_timeout=20).run()
+    labels = [b.label for b in at.button]
+    assert any("🗑️ 删除" in (l or "") for l in labels)
+    assert not any("确认删除" in (l or "") for l in labels)
+
+    at.get_by_key(f"sch_del_{row['course_id']}").set_value(True)
+    at = at.run()
+    assert any("确认删除" in (b.label or "") for b in at.button)
+    assert db.get_schedule(row["course_id"]) is not None  # 仍未删
+
+    at.get_by_key(f"sch_cancel_del_{row['course_id']}").set_value(True)
+    at = at.run()
+    assert db.get_schedule(row["course_id"]) is not None  # 取消不删
+
+    at = AppTest.from_string(_app_source(), default_timeout=20).run()
+    at.get_by_key(f"sch_del_{row['course_id']}").set_value(True)
+    at = at.run()
+    at.get_by_key(f"sch_confirm_del_{row['course_id']}").set_value(True)
+    at = at.run()
+    assert db.get_schedule(row["course_id"]) is None  # 确认后删除

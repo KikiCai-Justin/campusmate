@@ -1,0 +1,220 @@
+"""日程管理页面：课程与日程的增删改查，数据真实写入 SQLite。
+
+与任务中心保持一致的交互约定：
+- 所有写操作走 database.db，由数据层校验；页面不拼 SQL、不硬编码假数据。
+- 删除两步确认：先点「删除」进入确认态，再点「确认删除」才真正执行。
+- 按星期分组展示，空分组不显示，全部为空时给出友好空状态。
+- 支持筛选「全部 / 课程 / 日程」，方便查看。
+
+注意：本页数据与 Agent 的 get_calendar / get_free_time 共享同一张 courses 表，
+新增课程后，AI 查询与空闲时间计算会自动包含这些真实日程。
+"""
+
+from __future__ import annotations
+
+import html
+
+import streamlit as st
+
+from database import db
+from .ui import WEEKDAY_CN, inject_css
+
+_KIND_OPTIONS = ("course", "event")
+_KIND_CN = {"course": "课程", "event": "日程"}
+_KIND_ICON = {"course": "📚", "event": "📌"}
+
+
+def _kind_label(value: str) -> str:
+    return _KIND_CN.get(value, value)
+
+
+def _show_error(action: str, exc: Exception) -> None:
+    st.error(f"{action}失败：{exc}")
+
+
+# ============ 添加表单 ============
+
+def _render_add_form() -> None:
+    with st.expander("➕ 添加课程 / 日程", expanded=False):
+        with st.form("add_schedule_form", clear_on_submit=True):
+            kind = st.selectbox(
+                "类型", options=_KIND_OPTIONS, format_func=_kind_label, index=0,
+            )
+            name = st.text_input("名称 *", placeholder="例如：高等数学 / 英语角")
+            weekday = st.selectbox(
+                "星期 *", options=list(range(1, 8)),
+                format_func=lambda d: WEEKDAY_CN[d], index=0,
+            )
+            c1, c2 = st.columns(2)
+            with c1:
+                start_time = st.time_input("开始时间", value=None)
+            with c2:
+                end_time = st.time_input("结束时间", value=None)
+            location = st.text_input("地点（可选）", placeholder="例如：教三-201")
+            note = st.text_input("备注（可选）", placeholder="补充说明")
+            submitted = st.form_submit_button("保存", type="primary")
+        if submitted:
+            start = start_time.strftime("%H:%M") if start_time else ""
+            end = end_time.strftime("%H:%M") if end_time else ""
+            try:
+                row = db.insert_schedule(
+                    name, weekday, start, end, kind,
+                    location.strip() or None, note.strip() or None,
+                )
+                st.success(
+                    f"已添加{WEEKDAY_CN[weekday]} {start}-{end} 的{_kind_label(kind)}：{row['name']}"
+                )
+                st.rerun()
+            except ValueError as exc:
+                _show_error("添加", exc)
+
+
+# ============ 单条卡片 ============
+
+def _render_schedule_item(row: dict) -> None:
+    course_id = row["course_id"]
+    kind = row["kind"]
+    with st.container(border=True):
+        head_l, head_r = st.columns([5, 1])
+        with head_l:
+            st.markdown(
+                f"**{_KIND_ICON.get(kind, '📌')} {html.escape(row['name'])}**"
+            )
+        with head_r:
+            st.caption(f"#{course_id} {_kind_label(kind)}")
+
+        st.caption(
+            f"{WEEKDAY_CN[row['weekday']]}　{row['start_time']} - {row['end_time']}"
+            + (f"　|　地点：{html.escape(row['location'])}" if row.get("location") else "")
+        )
+        if row.get("note"):
+            st.caption(f"备注：{html.escape(row['note'])}")
+
+        act_edit, act_delete = st.columns(2)
+        with act_edit:
+            if st.button("✏️ 编辑", key=f"sch_edit_{course_id}"):
+                st.session_state[f"sch_editing_{course_id}"] = not st.session_state.get(
+                    f"sch_editing_{course_id}", False
+                )
+                st.rerun()
+        with act_delete:
+            if st.button("🗑️ 删除", key=f"sch_del_{course_id}"):
+                st.session_state["sch_pending_delete"] = course_id
+                st.rerun()
+
+        # 删除两步确认
+        if st.session_state.get("sch_pending_delete") == course_id:
+            st.warning(f"确认删除「{html.escape(row['name'])}」？删除后不可恢复。")
+            confirm_l, confirm_r = st.columns(2)
+            with confirm_l:
+                if st.button("确认删除", key=f"sch_confirm_del_{course_id}", type="primary"):
+                    try:
+                        if db.delete_schedule(course_id):
+                            st.session_state["sch_pending_delete"] = None
+                            st.success(f"已删除 #{course_id}")
+                            st.rerun()
+                        else:
+                            st.error("删除失败：记录已不存在，请刷新页面")
+                    except ValueError as exc:
+                        _show_error("删除", exc)
+            with confirm_r:
+                if st.button("取消", key=f"sch_cancel_del_{course_id}"):
+                    st.session_state["sch_pending_delete"] = None
+                    st.rerun()
+
+        # 编辑区
+        if st.session_state.get(f"sch_editing_{course_id}", False):
+            st.markdown("---")
+            with st.form(f"sch_edit_form_{course_id}"):
+                new_kind = st.selectbox(
+                    "类型", options=_KIND_OPTIONS,
+                    format_func=_kind_label,
+                    index=_KIND_OPTIONS.index(kind) if kind in _KIND_OPTIONS else 0,
+                    key=f"sch_k_{course_id}",
+                )
+                new_name = st.text_input("名称 *", value=row["name"], key=f"sch_n_{course_id}")
+                new_weekday = st.selectbox(
+                    "星期", options=list(range(1, 8)),
+                    format_func=lambda d: WEEKDAY_CN[d],
+                    index=row["weekday"] - 1, key=f"sch_w_{course_id}",
+                )
+                from datetime import time as dt_time
+                sh, sm = map(int, row["start_time"].split(":"))
+                eh, em = map(int, row["end_time"].split(":"))
+                e1, e2 = st.columns(2)
+                with e1:
+                    new_start = st.time_input("开始时间", value=dt_time(sh, sm), key=f"sch_s_{course_id}")
+                with e2:
+                    new_end = st.time_input("结束时间", value=dt_time(eh, em), key=f"sch_e_{course_id}")
+                new_location = st.text_input(
+                    "地点", value=row.get("location") or "", key=f"sch_l_{course_id}"
+                )
+                new_note = st.text_input(
+                    "备注", value=row.get("note") or "", key=f"sch_no_{course_id}"
+                )
+                save = st.form_submit_button("保存修改", type="primary")
+                cancel = st.form_submit_button("取消编辑")
+            if cancel:
+                st.session_state[f"sch_editing_{course_id}"] = False
+                st.rerun()
+            if save:
+                try:
+                    db.update_schedule_by_id(course_id, {
+                        "kind": new_kind,
+                        "name": new_name,
+                        "weekday": new_weekday,
+                        "start_time": new_start.strftime("%H:%M"),
+                        "end_time": new_end.strftime("%H:%M"),
+                        "location": new_location.strip() or None,
+                        "note": new_note.strip() or None,
+                    })
+                    st.session_state[f"sch_editing_{course_id}"] = False
+                    st.success("修改已保存")
+                    st.rerun()
+                except ValueError as exc:
+                    _show_error("修改", exc)
+
+
+# ============ 页面入口 ============
+
+def schedule_page() -> None:
+    """渲染真实的日程管理页。"""
+    inject_css()
+    st.title("日程管理")
+    st.caption(
+        "在这里管理每周固定的课程与日程，所有改动真实保存到 SQLite。"
+        "数据会同步用于 AI 助手的日程查询与空闲时间计算。"
+    )
+
+    _render_add_form()
+    st.divider()
+
+    rows = db.fetch_schedule()
+    course_count = sum(1 for r in rows if r["kind"] == "course")
+    event_count = sum(1 for r in rows if r["kind"] == "event")
+    st.subheader(f"全部日程（{len(rows)} 条：课程 {course_count} · 日程 {event_count}）")
+
+    if not rows:
+        st.info("还没有课程或日程，点击上方「添加课程 / 日程」创建第一条吧。")
+        return
+
+    filter_kind = st.radio(
+        "筛选", options=("all", "course", "event"),
+        format_func=lambda k: {"all": "全部", "course": "仅课程", "event": "仅日程"}[k],
+        horizontal=True, key="sch_filter",
+    )
+    visible = [r for r in rows if filter_kind == "all" or r["kind"] == filter_kind]
+
+    if not visible:
+        st.info("该分类下暂无记录，可切换筛选或添加新日程。")
+        return
+
+    # 按星期分组展示（db.fetch_schedule 已按 weekday、start_time 排序）
+    by_weekday: dict[int, list[dict]] = {}
+    for row in visible:
+        by_weekday.setdefault(row["weekday"], []).append(row)
+
+    for weekday in sorted(by_weekday):
+        st.markdown(f"### {WEEKDAY_CN[weekday]}")
+        for row in by_weekday[weekday]:
+            _render_schedule_item(row)
