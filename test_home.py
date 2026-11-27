@@ -243,3 +243,44 @@ def test_home_quick_add_empty_task_is_rejected(testdb):
     at = at.run()
     assert db.fetch_tasks() == []
     assert any("标题" in e.value for e in at.error)
+
+
+def test_today_overview_excludes_other_weeks_courses(testdb):
+    """仅下周生效的课程不能计入今天的课程数。"""
+    today = date.today()
+    next_monday = db.week_start_of(today + timedelta(days=7))
+    db.insert_schedule("本周课", today.isoweekday(), "08:00", "09:00")
+    db.insert_schedule(
+        "下周专属课", today.isoweekday(), "10:00", "11:00", week_start=next_monday
+    )
+    overview = suggestion.today_overview(today=today)
+    assert overview["course_count"] == 1
+
+
+def test_advice_excludes_other_weeks_courses(testdb):
+    """今日建议的空档只依据本周真实课程，不把下周课算进来。"""
+    today = date.today()
+    next_monday = db.week_start_of(today + timedelta(days=7))
+    db.insert_schedule("本周早课", today.isoweekday(), "08:00", "09:00")
+    db.insert_schedule("本周午课", today.isoweekday(), "13:00", "14:00")
+    db.insert_schedule(
+        "下周专属课", today.isoweekday(), "10:00", "11:00", week_start=next_monday
+    )
+    advice = suggestion.today_advice(today=today)
+    assert "09:00-13:00" in advice["text"]
+    assert "下周专属课" not in advice["text"]
+
+
+def test_home_page_courses_exclude_other_weeks(testdb):
+    """页面渲染的今日课程不含下周专属课。"""
+    today = date.today()
+    next_monday = db.week_start_of(today + timedelta(days=7))
+    db.insert_schedule("本周课", today.isoweekday(), "08:00", "09:00")
+    db.insert_schedule(
+        "下周专属课", today.isoweekday(), "10:00", "11:00", week_start=next_monday
+    )
+    at = AppTest.from_string(_app_source(), default_timeout=20).run()
+    assert not at.exception, [str(e.value) for e in at.exception]
+    text = "\n".join(str(m.value) for m in at.markdown)
+    assert "本周课" in text
+    assert "下周专属课" not in text

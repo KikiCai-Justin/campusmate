@@ -329,3 +329,48 @@ def test_scenario_two_tasks_and_window_plan(testdb):
     plan = next(t for t in r.trace if t.get("tool") == "create_study_plan")["result"]["data"]
     assert plan["window"]["start"] == "19:00"
     assert "19:00" in plan["plan"][0]["suggested_start"]
+
+
+# ============ 真实性：跨周课程隔离 ============
+
+def test_free_time_ignores_other_weeks_courses(testdb):
+    """算今天的空闲时，不能把「仅下周」课程扣成忙碌。"""
+    from datetime import date, timedelta
+
+    today = date.today()
+    next_monday = db.week_start_of(today + timedelta(days=7))
+    db.insert_schedule("本周课", today.isoweekday(), "08:00", "09:00")
+    db.insert_schedule(
+        "下周专属课", today.isoweekday(), "10:00", "11:00", week_start=next_monday
+    )
+    result = compute_free_time(today.isoformat())
+    names = [item["name"] for item in result["busy_items"]]
+    assert "本周课" in names
+    assert "下周专属课" not in names
+    assert result["busy_minutes"] == 60
+
+
+def test_get_calendar_defaults_to_current_week(testdb):
+    """get_calendar 默认只返回本周有效课程，传 date 可查指定周。"""
+    from datetime import date, timedelta
+
+    today = date.today()
+    next_monday = db.week_start_of(today + timedelta(days=7))
+    db.insert_schedule("本周课", today.isoweekday(), "08:00", "09:00")
+    db.insert_schedule(
+        "下周专属课", today.isoweekday(), "10:00", "11:00", week_start=next_monday
+    )
+
+    this_week = call_tool("get_calendar", {})
+    assert this_week["ok"]
+    assert {r["name"] for r in this_week["data"]} == {"本周课"}
+
+    other_week = call_tool("get_calendar", {"date": next_monday})
+    assert other_week["ok"]
+    assert "下周专属课" in {r["name"] for r in other_week["data"]}
+
+
+def test_get_calendar_rejects_bad_date(testdb):
+    result = call_tool("get_calendar", {"date": "不是日期"})
+    assert not result["ok"]
+    assert "日期" in result["error"]

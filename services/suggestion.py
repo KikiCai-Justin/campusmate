@@ -52,7 +52,9 @@ def today_study_minutes(today: date | None = None) -> int:
 def today_overview(today: date | None = None) -> dict:
     """首页概览：今日课程数、未完成任务数、今日学习分钟、逾期数。"""
     t = today or date.today()
-    courses = db.fetch_schedule(weekday=t.isoweekday())
+    courses = db.fetch_schedule(
+        weekday=t.isoweekday(), week_start=db.week_start_of(t)
+    )
     unfinished = report.unfinished_tasks(today=t)
     return {
         "course_count": sum(1 for r in courses if r["kind"] == "course"),
@@ -152,7 +154,9 @@ def today_advice(today: date | None = None, now: datetime | None = None) -> dict
     便于用户核对；没有任何可用数据时给出诚实空状态。
     """
     t = today or date.today()
-    courses = db.fetch_schedule(weekday=t.isoweekday())
+    courses = db.fetch_schedule(
+        weekday=t.isoweekday(), week_start=db.week_start_of(t)
+    )
     unfinished = report.unfinished_tasks(today=t)
     free = free_periods(courses)
 

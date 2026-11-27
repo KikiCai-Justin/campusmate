@@ -161,7 +161,11 @@ def compute_free_time(day: str, start: str | None = None, end: str | None = None
     win_s = _hhmm_to_minutes(start) if start else 0
     win_e = _hhmm_to_minutes(end) if end else 24 * 60
 
-    schedule = db.fetch_schedule(weekday=weekday)
+    # 只取目标日期所在周有效的课程：每周重复 + 该周专属；
+    # 否则「仅下周」的课程会被算进今天的忙碌时段，凭空吃掉空闲时间。
+    schedule = db.fetch_schedule(
+        weekday=weekday, week_start=db.week_start_of(target)
+    )
     tasks = db.fetch_tasks(status="todo")
 
     # 把每条课程/日程换算成 [0,1440] 内的分钟区间（跨午夜的拆成两段）
@@ -334,8 +338,22 @@ def _update_task(args: dict) -> dict:
 
 
 def _get_calendar(args: dict) -> dict:
-    rows = db.fetch_schedule()
-    return ok(rows, f"查询到 {len(rows)} 条课程/日程", "get_calendar", False)
+    day = args.get("date")
+    if day is not None:
+        err = validate_date(day)
+        if err:
+            return fail(err, "get_calendar", False)
+        week_start = db.week_start_of(day)
+    else:
+        week_start = db.week_start_of()
+    # 默认按本周查询（每周重复 + 本周专属），与日程页当前周口径一致。
+    # 想查其它周时传 date=那周任意一天即可。
+    rows = db.fetch_schedule(week_start=week_start)
+    return ok(
+        rows,
+        f"{week_start} 所在周查询到 {len(rows)} 条课程/日程",
+        "get_calendar", False,
+    )
 
 
 def _get_free_time(args: dict) -> dict:
@@ -425,8 +443,8 @@ TOOL_REGISTRY = {
                     "params": {"task_id": "int", "title": "str", "deadline": "str",
                                "priority": "str", "status": "str", "description": "str"},
                     "description": "修改任务（写操作，需用户确认）"},
-    "get_calendar": {"fn": _get_calendar, "readonly": True, "params": {},
-                     "description": "查询课程表和日程"},
+    "get_calendar": {"fn": _get_calendar, "readonly": True, "params": {"date": "str"},
+                     "description": "查询某周课程表和日程；date 传该周任意一天 YYYY-MM-DD，不传默认本周"},
     "get_free_time": {"fn": _get_free_time, "readonly": True,
                       "params": {"date": "str", "start": "str", "end": "str"},
                       "description": "计算指定日期在可用时段内的空闲时间；date=YYYY-MM-DD，start/end=HH:MM 可为空表示全天"},

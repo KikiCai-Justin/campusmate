@@ -92,7 +92,9 @@ def _render_overview(today: date) -> None:
 
 def _render_next(today: date) -> None:
     """接下来：最近一节课或最近一个待办，时间来自真实记录。"""
-    courses = db.fetch_schedule(weekday=today.isoweekday())
+    courses = db.fetch_schedule(
+        weekday=today.isoweekday(), week_start=db.week_start_of(today)
+    )
     tasks = db.fetch_tasks(status="todo")
     item = suggestion.next_item(courses, tasks)
     if item is None:
@@ -226,7 +228,9 @@ def home_page() -> None:
     st.divider()
     st.subheader("今天的安排")
 
-    today_courses = db.fetch_schedule(weekday=today.isoweekday(), kind="course")
+    today_courses = db.fetch_schedule(
+        weekday=today.isoweekday(), kind="course", week_start=db.week_start_of(today)
+    )
     todo_tasks = db.fetch_tasks(status="todo")
 
     left, middle, right = st.columns(3)
