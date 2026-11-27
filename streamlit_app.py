@@ -30,6 +30,8 @@ def _ensure_db() -> None:
 
 
 _ensure_db()
+# 每轮 script run 自增，供 inject_css() 做 run 级幂等（避免重复注入同一份 <style>）
+st.session_state["_cm_run_seq"] = st.session_state.get("_cm_run_seq", 0) + 1
 inject_css()
 
 # 6 项左侧导航；未开发的模块用占位页如实呈现。

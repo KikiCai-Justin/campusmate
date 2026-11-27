@@ -16,24 +16,13 @@ from agent.llm import build_llm
 from database import db
 from services import ai_review, report
 from services.datetime_cn import cn_deadline
-from pages.ui import PRIORITY_CN, inject_css, notify_error, notify_success
+from pages.ui import PRIORITY_CN, card as _card, inject_css, notify_error, notify_success
 
 
 def _llm_instance():
     if "review_llm" not in st.session_state:
         st.session_state["review_llm"] = build_llm()
     return st.session_state["review_llm"]
-
-
-def _card(title: str, value: str, note: str) -> None:
-    st.markdown(
-        f'<div class="cm-card">'
-        f'<h3>{html.escape(title)}</h3>'
-        f'<div class="cm-value">{html.escape(value)}</div>'
-        f'<div class="cm-note">{html.escape(note)}</div>'
-        f'</div>',
-        unsafe_allow_html=True,
-    )
 
 
 def _task_choices(include_done: bool = True) -> tuple[list, dict]:
@@ -56,7 +45,7 @@ def _course_choices() -> tuple[list, dict]:
 
 def _render_timer() -> None:
     """开始 / 暂停 / 继续 / 结束学习；计时状态存 SQLite，刷新页面不丢失。"""
-    st.subheader("⏱️ 学习计时器")
+    st.subheader("学习计时器")
     timer = db.get_study_timer()
     if timer:
         minutes = timer["elapsed_seconds"] // 60
@@ -147,7 +136,7 @@ def _render_study_entry() -> None:
                     "关联课程（可选）", options=course_options,
                     format_func=lambda v: course_labels[v], key="manual_course",
                 )
-            submitted = st.form_submit_button("保存记录")
+            submitted = st.form_submit_button("保存记录", type="primary")
         if submitted:
             try:
                 row = db.insert_study_session(
@@ -297,7 +286,7 @@ def _render_analysis(snapshot: dict) -> None:
             "本周目标学习时长（分钟）", min_value=0, max_value=100000,
             step=30, value=default_goal, key="weekly_goal_minutes",
         )
-        if st.form_submit_button("保存目标"):
+        if st.form_submit_button("保存目标", type="primary"):
             try:
                 db.set_setting("weekly_study_goal_minutes", int(new_goal))
                 notify_success("保存学习目标", f"{int(new_goal)} 分钟/周")
@@ -323,7 +312,7 @@ def _render_ai_summary(snapshot: dict) -> None:
             notify_error("生成本周复盘", result.error)
     if st.session_state.get("review_text"):
         st.markdown(
-            '<div class="cm-card" style="border-left:4px solid #4F46E5">'
+            '<div class="cm-card cm-card--accent">'
             + html.escape(st.session_state["review_text"]).replace("\n", "<br>")
             + "</div>",
             unsafe_allow_html=True,
@@ -332,7 +321,7 @@ def _render_ai_summary(snapshot: dict) -> None:
 
 def report_page() -> None:
     inject_css()
-    st.title("📊 学习复盘")
+    st.title("学习复盘")
     st.caption("所有统计均来自本地真实数据（任务与学习记录），不展示示例或伪造数字。")
 
     _render_study_entry()

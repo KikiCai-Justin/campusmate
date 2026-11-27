@@ -15,7 +15,7 @@ import streamlit as st
 from database import db
 from services import report, suggestion
 from services.datetime_cn import cn_deadline
-from pages.ui import PRIORITY_CN, WEEKDAY_CN, card, card_html
+from pages.ui import PRIORITY_CN, WEEKDAY_CN, card, card_html, inject_css
 
 
 def _today_label(today: date) -> str:
@@ -205,6 +205,7 @@ def _quick_actions(today: date) -> None:
 
 def home_page() -> None:
     """渲染首页控制台。"""
+    inject_css()  # 单页直跑（AppTest）也能拿到全局样式
     today = date.today()
 
     st.title("欢迎回到 CampusMate")

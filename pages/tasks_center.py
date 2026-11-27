@@ -9,7 +9,7 @@ from __future__ import annotations
 import streamlit as st
 
 from database import db
-from pages.ui import PRIORITY_CN, inject_css
+from pages.ui import PRIORITY_CN, inject_css, notify_error as _show_error
 from services import task_view
 
 _PRIORITY_OPTIONS = ["low", "medium", "high"]
@@ -39,10 +39,6 @@ def _widget_to_iso(d, t) -> str | None:
         return None
     from datetime import datetime, time
     return datetime.combine(d, t or time(23, 59)).strftime("%Y-%m-%dT%H:%M:%S")
-
-
-def _show_error(action: str, exc: Exception) -> None:
-    st.error(f"{action}失败：{exc}")
 
 
 # ============ 添加任务 ============

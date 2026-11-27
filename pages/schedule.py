@@ -18,7 +18,7 @@ from datetime import date, datetime, time as dt_time, timedelta
 import streamlit as st
 
 from database import db
-from pages.ui import WEEKDAY_CN, inject_css
+from pages.ui import WEEKDAY_CN, inject_css, notify_error as _show_error
 
 _KIND_OPTIONS = ("course", "event")
 _KIND_CN = {"course": "课程", "event": "日程"}
@@ -29,10 +29,6 @@ _REPEAT_CN = {"weekly": "每周重复", "once": "仅本周"}
 
 def _kind_label(value: str) -> str:
     return _KIND_CN.get(value, value)
-
-
-def _show_error(action: str, exc: Exception) -> None:
-    st.error(f"{action}失败：{exc}")
 
 
 def _week_monday(offset: int) -> str:

@@ -207,7 +207,7 @@ def test_report_page_empty_state(testdb):
     from streamlit.testing.v1 import AppTest
     at = AppTest.from_string(_app_source(), default_timeout=20).run()
     assert not at.exception, [str(e.value) for e in at.exception]
-    assert at.title[0].value == "📊 学习复盘"
+    assert at.title[0].value == "学习复盘"
     assert any("暂时没有学习时长和完成记录" in i.value for i in at.info)
 
 

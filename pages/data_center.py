@@ -10,7 +10,7 @@ import hashlib
 
 import streamlit as st
 
-from pages.ui import notify_error, notify_success
+from pages.ui import inject_css, notify_error, notify_success
 from services import data_transfer as dt
 
 TABLE_CN = {
@@ -106,6 +106,7 @@ def _render_import() -> None:
 
 
 def data_center_page() -> None:
+    inject_css()  # 单页直跑（AppTest）也能拿到全局样式
     st.title("数据管理")
     st.caption("把本地真实数据导出为压缩包，再到云端上传导入。")
 

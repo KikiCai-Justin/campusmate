@@ -77,9 +77,9 @@ def _render_draft(draft: dict) -> None:
     deadline = html.escape(cn_datetime(deadline_raw) if deadline_raw else "未指定")
     priority = PRIORITY_LABEL.get(draft.get("priority", ""), draft.get("priority", "medium"))
     st.markdown(
-        f'<div class="cm-card" style="border-left:4px solid #4F46E5">'
+        f'<div class="cm-card cm-card--accent">'
         f'<h3>📝 识别到的任务草稿（未保存）</h3>'
-        f'<div style="font-size:1rem;color:#1F2430;font-weight:600">{title}</div>'
+        f'<div class="cm-draft-title">{title}</div>'
         f'<div class="cm-note">优先级：{html.escape(priority)}　|　截止：{deadline}</div>'
         f'<div class="cm-note">描述：{desc}</div>'
         f'</div>',
@@ -90,7 +90,11 @@ def _render_draft(draft: dict) -> None:
 
 def _render_history() -> None:
     """从 SQLite 读取对话历史并渲染。"""
-    for msg in db.fetch_chat_messages():
+    messages = db.fetch_chat_messages()
+    if not messages:
+        st.info("还没有对话记录，在下方输入一句话开始吧。")
+        return
+    for msg in messages:
         with st.chat_message(msg["role"]):
             if msg["kind"] == "task_draft":
                 draft = json_to_draft(msg["content"])
