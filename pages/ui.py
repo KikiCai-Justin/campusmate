@@ -17,10 +17,22 @@ PRIORITY_CN = {"high": "高", "medium": "中", "low": "低"}
 
 _CSS = """
 <style>
-.block-container { padding-top: 2rem; max-width: 1080px; margin: 0 auto; }
+/* 布局：略加宽内容区、收紧上下留白，减少大块空白 */
+.block-container { padding-top: 1.2rem; padding-bottom: 1.6rem; max-width: 1160px; margin: 0 auto; }
+[data-testid="stVerticalBlock"] > div:empty { display: none; }
+hr.stDivider { margin: .75rem 0; }
+
+/* 信息层级：主标题 / 区块标题 / 说明文字三级分明 */
+h1.stTitle { font-size: 1.7rem; font-weight: 700; color: #1F2430; margin: 0 0 .25rem; }
+h2.stSubheader {
+    font-size: 1.12rem; font-weight: 650; color: #1F2430;
+    margin: 1rem 0 .55rem; padding-left: 10px; border-left: 3px solid #4F46E5;
+}
+div.stCaption { color: #8A90A0; font-size: .84rem; line-height: 1.5; margin-bottom: .45rem; }
 .cm-card {
     background: #fff; border: 1px solid #E8EAF0; border-radius: 14px;
-    padding: 15px 18px; box-shadow: 0 2px 12px rgba(31,36,48,.05);
+    padding: 13px 16px; box-shadow: 0 2px 12px rgba(31,36,48,.05);
+    margin-bottom: 8px;
 }
 .cm-card h3 { font-size: .95rem; color: #4F46E5; margin: 0 0 8px; font-weight: 600; }
 .cm-value { font-size: 1.6rem; font-weight: 700; color: #1F2430; line-height: 1.25; }
@@ -145,6 +157,16 @@ _CSS = """
 def inject_css() -> None:
     """注入一次全局样式（在入口处调用）。"""
     st.markdown(_CSS, unsafe_allow_html=True)
+
+
+def notify_success(action: str, detail: str = "") -> None:
+    """统一的成功反馈：动作 + 可选细节，避免各页文案不一致。"""
+    st.success(f"✅ {action}成功" + (f"：{detail}" if detail else ""))
+
+
+def notify_error(action: str, error: str) -> None:
+    """统一的失败反馈：如实展示原因，不用含糊文案掩盖。"""
+    st.error(f"❌ {action}失败：{error}")
 
 
 def card_html(title: str, body: str, note: str = "") -> str:

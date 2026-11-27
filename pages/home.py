@@ -14,6 +14,7 @@ import streamlit as st
 
 from database import db
 from services import report, suggestion
+from services.datetime_cn import cn_deadline
 from pages.ui import PRIORITY_CN, WEEKDAY_CN, card, card_html
 
 
@@ -59,7 +60,7 @@ def _render_tasks(rows: list[dict]) -> None:
     for row in rows:
         title = html.escape(str(row.get("title", "")))
         priority = html.escape(PRIORITY_CN.get(str(row.get("priority", "")), "中"))
-        deadline = html.escape(str(row.get("deadline") or "未设置"))
+        deadline = html.escape(cn_deadline(row.get("deadline")))
         lines.append(
             f'<li><span class="cm-tag">{priority}</span>{title}'
             f'<div class="cm-note">截止 {deadline}</div></li>'

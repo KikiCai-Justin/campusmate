@@ -194,3 +194,72 @@ def test_chat_page_repeated_input_keeps_history(testdb):
     rows = db.fetch_chat_messages()
     assert sum(1 for r in rows if r["role"] == "user") == 2
     assert sum(1 for r in rows if r["role"] == "assistant") == 2
+
+
+# ---------- 网页 AI 助手接入 Agent 六工具 ----------
+
+def _chat_app_source() -> str:
+    return (
+        "import streamlit as st\n"
+        "from pages.chat import chat_page\n"
+        "chat_page()\n"
+    )
+
+
+def test_chat_page_default_agent_mode_calls_tools(testdb):
+    """默认工具助手模式：真实走 Agent 六工具，对话落库。"""
+    from streamlit.testing.v1 import AppTest
+
+    at = AppTest.from_string(_chat_app_source(), default_timeout=30).run()
+    assert not at.exception, [str(e.value) for e in at.exception]
+    assert at.get_by_key("chat_mode").value == "agent"
+
+    at.chat_input[0].set_value("看看我有什么任务").run()
+    assert not at.exception, [str(e.value) for e in at.exception]
+    rows = db.fetch_chat_messages()
+    assert [r["role"] for r in rows] == ["user", "assistant"]
+    agent = at.session_state["agent_instance"]
+    tools = [t.get("tool") for t in agent._trace if t.get("tool")]
+    assert "get_tasks" in tools
+    assert "get_calendar" in tools
+
+
+def test_chat_page_agent_write_requires_confirmation(testdb):
+    """写操作先暂停确认，回复「确认」后才真实写入 tasks 表。"""
+    from streamlit.testing.v1 import AppTest
+    from agent.agent import Agent
+
+    llm = MockLLM([
+        LLMResponse(
+            text="我来创建这个任务。",
+            tool_calls=[{"name": "add_task", "arguments": {"title": "确认测试任务"}}],
+        ),
+        LLMResponse(text="任务已按你的要求创建，数据已真实写入本地数据库。"),
+    ])
+    at = AppTest.from_string(_chat_app_source(), default_timeout=30)
+    at.session_state["agent_instance"] = Agent(llm=llm)
+    at.run()
+
+    at.chat_input[0].set_value("帮我创建任务：确认测试任务").run()
+    assert not at.exception, [str(e.value) for e in at.exception]
+    assert db.fetch_tasks() == []                       # 尚未确认，不写库
+    assert "确认" in at.session_state["agent_pending"]
+
+    at.chat_input[0].set_value("确认").run()
+    assert not at.exception, [str(e.value) for e in at.exception]
+    assert [r["title"] for r in db.fetch_tasks()] == ["确认测试任务"]
+    assert at.session_state.get("agent_pending") is None
+
+
+def test_chat_page_draft_mode_still_available(testdb):
+    """原任务草稿模式仍可切换，且只保存草稿不写任务表。"""
+    from streamlit.testing.v1 import AppTest
+
+    at = AppTest.from_string(_chat_app_source(), default_timeout=20).run()
+    at.get_by_key("chat_mode").set_value("draft")
+    at = at.run()
+    assert at.get_by_key("chat_mode").value == "draft"
+    at.chat_input[0].set_value("提醒我周五复习高数").run()
+    assert not at.exception, [str(e.value) for e in at.exception]
+    assert any(r["kind"] == "task_draft" for r in db.fetch_chat_messages())
+    assert db.fetch_tasks() == []

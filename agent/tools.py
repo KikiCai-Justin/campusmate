@@ -13,6 +13,7 @@ import re
 from datetime import date, datetime, time, timedelta
 
 from database import db
+from services.datetime_cn import cn_deadline
 
 # ============ service 层（纯函数，确定性逻辑） ============
 
@@ -255,7 +256,7 @@ def build_confirmation_text(tool: str, args: dict) -> str:
     if tool == "add_task":
         return (
             f"即将创建任务：{args.get('title', '')}\n"
-            f"  截止时间：{args.get('deadline') or '未设置'}\n"
+            f"  截止时间：{cn_deadline(args.get('deadline'))}\n"
             f"  优先级：{args.get('priority', 'medium')}\n"
             "请回复「确认」执行，或回复其它内容取消。"
         )
@@ -263,7 +264,8 @@ def build_confirmation_text(tool: str, args: dict) -> str:
         parts = [f"任务 #{args.get('task_id')} 将修改："]
         for key in ("title", "deadline", "priority", "status"):
             if key in args:
-                parts.append(f"  {key} → {args[key]}")
+                value = cn_deadline(args[key]) if key == "deadline" and args[key] else args[key]
+                parts.append(f"  {key} → {value}")
         parts.append("请回复「确认」执行，或回复其它内容取消。")
         return "\n".join(parts)
     return f"即将执行 {tool}，参数为 {args}。请回复「确认」执行。"

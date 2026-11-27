@@ -33,11 +33,9 @@ def _parse_deadline(deadline: str | None) -> datetime | None:
 
 
 def format_deadline(deadline: str | None) -> str:
-    """'2026-12-12T23:59:00' → '12月12日 23:59'；无截止时间如实说明。"""
-    dt = _parse_deadline(deadline)
-    if dt is None:
-        return "未设置截止时间"
-    return f"{dt.month}月{dt.day}日 {dt.hour:02d}:{dt.minute:02d}"
+    """统一走 services.datetime_cn，避免各页面日期格式漂移。"""
+    from services.datetime_cn import cn_deadline
+    return cn_deadline(deadline)
 
 
 def day_bounds(day: date) -> tuple[datetime, datetime]:

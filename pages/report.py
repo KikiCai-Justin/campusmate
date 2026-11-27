@@ -15,7 +15,8 @@ import streamlit as st
 from agent.llm import build_llm
 from database import db
 from services import ai_review, report
-from pages.ui import PRIORITY_CN, inject_css
+from services.datetime_cn import cn_deadline
+from pages.ui import PRIORITY_CN, inject_css, notify_error, notify_success
 
 
 def _llm_instance():
@@ -157,10 +158,10 @@ def _render_study_entry() -> None:
                     task_id=task_id,
                     course_id=course_id,
                 )
-                st.success(f"已保存：{row['studied_at']} {row['minutes']} 分钟")
+                notify_success("记录学习时长", f"{row['studied_at']} {row['minutes']} 分钟")
                 st.rerun()
             except ValueError as exc:
-                st.error(str(exc))
+                notify_error("记录学习时长", str(exc))
 
 
 def _render_top_cards(snapshot: dict) -> None:
@@ -196,16 +197,16 @@ def _render_unfinished(snapshot: dict) -> None:
     if unfin["overdue"]:
         st.markdown(f"**⚠️ 已逾期（{len(unfin['overdue'])}）**")
         for r in unfin["overdue"]:
-            st.write(f"- 🔴 **{html.escape(r['title'])}**　截止 {r['deadline'][:16]}")
+            st.write(f"- 🔴 **{html.escape(r['title'])}**　截止 {cn_deadline(r['deadline'])}")
     if unfin["due_today"]:
         st.markdown(f"**📌 今天到期（{len(unfin['due_today'])}）**")
         for r in unfin["due_today"]:
-            st.write(f"- 🟠 **{html.escape(r['title'])}**　截止 {r['deadline'][:16]}")
+            st.write(f"- 🟠 **{html.escape(r['title'])}**　截止 {cn_deadline(r['deadline'])}")
     if unfin["upcoming"]:
         st.markdown("**🗓️ 即将到来**")
         for r in unfin["upcoming"]:
             label = PRIORITY_CN.get(r["priority"], r["priority"])
-            st.write(f"- {html.escape(r['title'])}　截止 {r['deadline'][:16]}　优先级：{label}")
+            st.write(f"- {html.escape(r['title'])}　截止 {cn_deadline(r['deadline'])}　优先级：{label}")
     if unfin["no_deadline"]:
         st.markdown("**📝 未设截止时间**")
         for r in unfin["no_deadline"]:
@@ -299,10 +300,10 @@ def _render_analysis(snapshot: dict) -> None:
         if st.form_submit_button("保存目标"):
             try:
                 db.set_setting("weekly_study_goal_minutes", int(new_goal))
-                st.success("学习目标已保存")
+                notify_success("保存学习目标", f"{int(new_goal)} 分钟/周")
                 st.rerun()
             except ValueError as exc:
-                st.error(str(exc))
+                notify_error("保存学习目标", str(exc))
 
 
 def _render_ai_summary(snapshot: dict) -> None:
@@ -317,8 +318,9 @@ def _render_ai_summary(snapshot: dict) -> None:
             result = ai_review.generate_weekly_review(snapshot, llm=_llm_instance())
         if result.ok:
             st.session_state["review_text"] = result.text
+            notify_success("生成本周复盘")
         else:
-            st.error(result.error)
+            notify_error("生成本周复盘", result.error)
     if st.session_state.get("review_text"):
         st.markdown(
             '<div class="cm-card" style="border-left:4px solid #4F46E5">'

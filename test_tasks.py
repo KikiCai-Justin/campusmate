@@ -152,10 +152,14 @@ def test_migration_adds_description_without_data_loss(tmp_path, monkeypatch):
 
 def test_format_deadline_readable():
     from services.task_view import format_deadline
+    from services.datetime_cn import cn_date, cn_datetime
     assert format_deadline("2026-12-12T23:59:00") == "12月12日 23:59"
     assert format_deadline("2026-01-05T09:05:00") == "1月5日 09:05"
     assert format_deadline(None) == "未设置截止时间"
     assert format_deadline("不是日期") == "未设置截止时间"
+    assert cn_date("2026-12-12") == "12月12日"
+    assert cn_datetime("2026-12-12T23:59:00") == "12月12日 23:59"
+    assert cn_date(None) == "未设置日期"
 
 
 def test_day_and_week_bounds():
