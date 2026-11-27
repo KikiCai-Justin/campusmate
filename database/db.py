@@ -9,6 +9,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 import sqlite3
 from contextlib import contextmanager
@@ -682,13 +683,19 @@ def set_setting(key: str, value: str | int | None) -> None:
     )
 
 
-# ============ 导出与备份（TODO，保持骨架） ============
+# ============ 导出与备份 ============
 
 def export_json() -> str:
-    """导出两张表为 JSON 字符串（防数据锁死）。TODO"""
-    raise NotImplementedError
+    """导出全部业务表为可读 JSON 字符串（完整备份见 services/data_transfer.py）。"""
+    from services.data_transfer import build_snapshot
+
+    return json.dumps(build_snapshot(), ensure_ascii=False, indent=2)
 
 
 def backup_db(dest: str | Path | None = None) -> str:
-    """用 sqlite3.Connection.backup 复制数据库，避免直接 copy 不一致。TODO"""
-    raise NotImplementedError
+    """用 sqlite3.Connection.backup 复制数据库，避免直接 copy 造成不一致。"""
+    target = Path(dest) if dest else DB_PATH.with_suffix(".db.bak")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with sqlite3.connect(DB_PATH) as source, sqlite3.connect(target) as destination:
+        source.backup(destination)
+    return str(target)
