@@ -12,7 +12,7 @@ from __future__ import annotations
 import re
 import sqlite3
 from contextlib import contextmanager
-from datetime import datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -25,7 +25,9 @@ VALID_PRIORITIES = ("low", "medium", "high")
 VALID_STATUSES = ("todo", "done")
 
 # 日程白名单：update_schedule_by_id 只允许更新这些字段。
-SCHEDULE_UPDATABLE_FIELDS = ("kind", "name", "weekday", "start_time", "end_time", "location", "note")
+SCHEDULE_UPDATABLE_FIELDS = (
+    "kind", "name", "weekday", "start_time", "end_time", "location", "note", "week_start",
+)
 VALID_SCHEDULE_KINDS = ("course", "event")
 
 
@@ -58,8 +60,13 @@ def init_db(path: str | Path | None = None) -> Path:
             conn.execute("ALTER TABLE tasks ADD COLUMN description TEXT")
         if "completed_at" not in columns:
             conn.execute("ALTER TABLE tasks ADD COLUMN completed_at TEXT")
+        course_columns = {row[1] for row in conn.execute("PRAGMA table_info(courses)")}
+        if "week_start" not in course_columns:
+            # 老库补列：NULL 代表「每周重复」，旧数据语义保持不变
+            conn.execute("ALTER TABLE courses ADD COLUMN week_start TEXT")
         # 索引在迁移之后建，避免旧库缺列时 executescript 里的索引创建失败
         conn.execute("CREATE INDEX IF NOT EXISTS idx_tasks_completed ON tasks(completed_at)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_courses_week_start ON courses(week_start)")
     return target
 
 
@@ -124,8 +131,28 @@ def get_task(task_id: int) -> dict | None:
     return rows[0] if rows else None
 
 
-def fetch_schedule(weekday: int | None = None, kind: str | None = None) -> list[dict]:
-    """查询课程与日程，可按星期(1-7)与 kind(course/event)过滤。"""
+def week_start_of(value: date | str | None = None) -> str:
+    """返回 value 所在周的星期一（YYYY-MM-DD）；默认今天。
+
+    周切换统一以「周一为一周起点」计算，与 WEEKDAY_CN 的 1=星期一一致。
+    """
+    if value is None:
+        value = date.today()
+    if isinstance(value, str):
+        value = date.fromisoformat(value)
+    return (value - timedelta(days=value.weekday())).isoformat()
+
+
+def fetch_schedule(
+    weekday: int | None = None,
+    kind: str | None = None,
+    week_start: str | None = None,
+) -> list[dict]:
+    """查询课程与日程，可按星期、kind、所属周过滤。
+
+    week_start 为某周星期一时，返回「每周重复(week_start IS NULL) + 该周专属」，
+    这样旧数据与真实周切换可以共存；不传则返回全部，保持旧行为兼容。
+    """
     clauses, params = [], []
     if weekday is not None:
         clauses.append("weekday = ?")
@@ -133,6 +160,9 @@ def fetch_schedule(weekday: int | None = None, kind: str | None = None) -> list[
     if kind is not None:
         clauses.append("kind = ?")
         params.append(kind)
+    if week_start is not None:
+        clauses.append("(week_start IS NULL OR week_start = ?)")
+        params.append(week_start)
     where = "WHERE " + " AND ".join(clauses) if clauses else ""
     return query(
         f"SELECT * FROM courses {where} ORDER BY weekday, start_time, course_id",
@@ -164,6 +194,7 @@ def _validate_hhmm(value) -> str | None:
 def validate_schedule(
     kind: str, name: str, weekday, start_time: str, end_time: str,
     location: str | None = None, note: str | None = None,
+    week_start: str | None = None,
 ) -> str | None:
     """校验课程/日程字段，返回 None 表示通过，否则返回中文错误说明。"""
     if kind not in VALID_SCHEDULE_KINDS:
@@ -189,6 +220,15 @@ def validate_schedule(
         return "地点必须是文本"
     if note is not None and not isinstance(note, str):
         return "备注必须是文本"
+    if week_start is not None:
+        if not isinstance(week_start, str):
+            return "所属周必须是 YYYY-MM-DD 文本"
+        try:
+            parsed = date.fromisoformat(week_start)
+        except ValueError:
+            return "所属周格式应为 YYYY-MM-DD（周一日期）"
+        if parsed.weekday() != 0:
+            return "所属周必须是星期一"
     return None
 
 
@@ -285,15 +325,25 @@ def delete_task(task_id: int) -> bool:
 def insert_schedule(
     name: str, weekday: int, start_time: str, end_time: str,
     kind: str = "course", location: str | None = None, note: str | None = None,
+    week_start: str | None = None,
 ) -> dict:
-    """创建课程/日程，返回含真实 course_id 的完整行；校验失败抛 ValueError。"""
-    error = validate_schedule(kind, name, weekday, start_time, end_time, location, note)
+    """创建课程/日程，返回含真实 course_id 的完整行；校验失败抛 ValueError。
+
+    week_start=None 表示每周重复；传入某周星期一表示仅该周生效。
+    """
+    error = validate_schedule(
+        kind, name, weekday, start_time, end_time, location, note, week_start
+    )
     if error:
         raise ValueError(error)
     cur = execute(
-        "INSERT INTO courses (kind, name, weekday, start_time, end_time, location, note) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?)",
-        (kind, name.strip(), weekday, start_time.strip(), end_time.strip(), location, note),
+        "INSERT INTO courses "
+        "(kind, name, weekday, start_time, end_time, location, note, week_start) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        (
+            kind, name.strip(), weekday, start_time.strip(), end_time.strip(),
+            location, note, week_start,
+        ),
     )
     row = get_schedule(cur["lastrowid"])
     assert row is not None
@@ -318,6 +368,7 @@ def update_schedule_by_id(course_id: int, changes: dict) -> dict | None:
     error = validate_schedule(
         merged["kind"], merged["name"], merged["weekday"],
         merged["start_time"], merged["end_time"], merged["location"], merged["note"],
+        merged["week_start"],
     )
     if error:
         raise ValueError(error)

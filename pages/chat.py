@@ -21,7 +21,7 @@ from agent.extract import (
 )
 from agent.llm import build_llm
 from database import db
-from .ui import PRIORITY_CN, inject_css
+from pages.ui import PRIORITY_CN, inject_css
 
 PRIORITY_LABEL = {v: k for k, v in PRIORITY_CN.items()}   # high -> 高
 

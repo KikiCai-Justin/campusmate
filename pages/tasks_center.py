@@ -9,9 +9,12 @@ from __future__ import annotations
 import streamlit as st
 
 from database import db
-from .ui import PRIORITY_CN, inject_css
+from pages.ui import PRIORITY_CN, inject_css
+from services import task_view
 
 _PRIORITY_OPTIONS = ["low", "medium", "high"]
+_VIEW_OPTIONS = ("today", "week", "todo", "done", "overdue", "all")
+_PRIORITY_FILTER_OPTIONS = ("all", "low", "medium", "high")
 
 
 def _priority_label(value: str) -> str:
@@ -71,21 +74,32 @@ def _render_add_form() -> None:
 
 # ============ 单条任务卡片 ============
 
-def _render_task(row: dict) -> None:
+def _render_task(row: dict, now) -> None:
     task_id = row["task_id"]
     done = row["status"] == "done"
     prefix = "✅" if done else "⬜"
-    deadline = row["deadline"] or "未设置截止时间"
+    deadline = task_view.format_deadline(row["deadline"])
     badge = "已完成" if done else "待办"
+    level = task_view.urgency(row, now)
+    urgency_text = task_view.urgency_label(level)
 
     with st.container(border=True):
         head_l, head_r = st.columns([5, 1])
         with head_l:
-            st.markdown(f"**{prefix} {row['title']}**  ·  {_priority_label(row['priority'])}优先级")
+            st.markdown(
+                f"**{prefix} {row['title']}**  ·  {_priority_label(row['priority'])}优先级"
+            )
         with head_r:
             st.caption(f"#{task_id} {badge}")
 
-        st.caption(f"截止：{deadline}　|　创建：{row['created_at']}")
+        # 临近截止：用醒目色块而不是普通 caption，避免被忽略
+        if urgency_text:
+            st.markdown(
+                f'<div class="cm-task-urgency {level}">{urgency_text} · {deadline}</div>',
+                unsafe_allow_html=True,
+            )
+        else:
+            st.caption(f"截止：{deadline}")
         if row["description"]:
             st.write(row["description"])
 
@@ -181,12 +195,40 @@ def tasks_center_page() -> None:
     st.divider()
 
     tasks = db.fetch_tasks()
-    done_count = sum(1 for r in tasks if r["status"] == "done")
-    st.subheader(f"全部任务（{len(tasks)} 条，已完成 {done_count} 条）")
-
     if not tasks:
         st.info("还没有任务，点击上方「添加新任务」创建第一条吧。")
         return
 
-    for row in tasks:
-        _render_task(row)
+    from datetime import datetime
+    now = datetime.now()
+
+    view_col, priority_col = st.columns([3, 2])
+    with view_col:
+        view = st.radio(
+            "任务视图", options=_VIEW_OPTIONS,
+            format_func=lambda v: task_view.VIEW_LABELS[v],
+            horizontal=True, key="task_view",
+        )
+    with priority_col:
+        priority = st.selectbox(
+            "优先级筛选", options=_PRIORITY_FILTER_OPTIONS,
+            format_func=lambda p: "全部优先级" if p == "all" else _priority_label(p),
+            key="task_priority_filter",
+        )
+
+    visible = task_view.select_tasks(tasks, view=view, priority=priority, now=now)
+    counts = {
+        key: len(task_view.select_tasks(tasks, view=key, priority=priority, now=now))
+        for key in _VIEW_OPTIONS
+    }
+    st.caption(
+        " · ".join(f"{task_view.VIEW_LABELS[key]} {counts[key]}" for key in _VIEW_OPTIONS)
+    )
+    st.subheader(f"{task_view.VIEW_LABELS[view]}（{len(visible)} 条）")
+
+    if not visible:
+        st.info("这个视图下暂时没有任务，可切换视图或添加新任务。")
+        return
+
+    for row in visible:
+        _render_task(row, now)

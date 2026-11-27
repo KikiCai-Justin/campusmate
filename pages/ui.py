@@ -53,12 +53,33 @@ _CSS = """
 .cm-advice-basis { color: #8A90A0; font-size: .75rem; margin-top: 8px; line-height: 1.4; }
 .cm-quick-label { color: #4F46E5; font-weight: 600; font-size: .9rem; margin-bottom: 6px; }
 
+/* 任务中心：临近截止提示 */
+.cm-task-urgency {
+    display: inline-block; padding: 4px 10px; border-radius: 8px;
+    font-size: .82rem; font-weight: 600; margin: 4px 0 2px;
+}
+.cm-task-urgency.overdue { background: #FEE2E2; color: #B91C1C; border: 1px solid #FCA5A5; }
+.cm-task-urgency.today   { background: #FFEDD5; color: #C2410C; border: 1px solid #FDBA74; }
+.cm-task-urgency.soon    { background: #FEF3C7; color: #92400E; border: 1px solid #FCD34D; }
+
+/* 日程：周导航与类型 chip */
+.cm-week-nav-label {
+    color: #4F46E5; font-weight: 600; font-size: .95rem;
+    padding-top: 8px; text-align: right;
+}
+.cm-kind-chip {
+    display: inline-block; padding: 2px 9px; border-radius: 999px;
+    font-size: .76rem; font-weight: 600; margin-bottom: 4px;
+}
+.cm-kind-chip.course { background: #EEF2FF; color: #4F46E5; border: 1px solid #C7D2FE; }
+.cm-kind-chip.event  { background: #FFF4E6; color: #C2410C; border: 1px solid #FED7AA; }
+
 /* 周课程表：星期 × 时间 网格 */
 .cm-wg-scroll { overflow-x: auto; margin: 12px 0 4px; }
 .cm-week-grid {
     display: grid;
-    grid-template-columns: 52px repeat(7, minmax(104px, 1fr));
-    min-width: 780px;
+    grid-template-columns: 52px repeat(7, minmax(116px, 1fr));
+    min-width: 860px;
     gap: 1px;
     background: #E8EAF0;
     border: 1px solid #E8EAF0;
@@ -74,18 +95,49 @@ _CSS = """
     background: #F7F8FC; color: #9298A8; font-size: .72rem;
     text-align: center; padding: 4px 2px;
 }
-.cm-wg-cell { background: #fff; min-height: 26px; }
-.cm-wg-cell.cm-wg-quiet { min-height: 11px; }
+.cm-wg-cell { background: #fff; min-height: 30px; }
+.cm-wg-cell.cm-wg-quiet { min-height: 12px; }
 .cm-wg-time.cm-wg-quiet { padding: 1px 2px; }
 .cm-wg-item {
     position: relative; z-index: 2; box-sizing: border-box;
-    border-radius: 5px; padding: 5px 6px; margin: 1px;
-    font-size: .74rem; line-height: 1.3; overflow: hidden;
+    display: flex; flex-direction: column; text-decoration: none;
+    border-radius: 6px; padding: 4px 6px; margin: 1px;
+    font-size: .78rem; line-height: 1.28; overflow: hidden;
+    transition: box-shadow .15s ease, transform .15s ease;
 }
+.cm-wg-item:hover { box-shadow: 0 3px 10px rgba(31,36,48,.18); transform: translateY(-1px); }
 .cm-wg-item.course { background: #EEF2FF; border-left: 3px solid #4F46E5; color: #312E81; }
 .cm-wg-item.event  { background: #FFF4E6; border-left: 3px solid #EA580C; color: #7C2D12; }
-.cm-wg-name { font-weight: 600; display: block; overflow-wrap: anywhere; }
-.cm-wg-meta { color: #6B7280; font-size: .7rem; display: block; }
+/* 名称最多两行，时间与地点单行不省略：保证「名称+时间+地点」都能看见 */
+.cm-wg-name {
+    font-weight: 600; display: -webkit-box; -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere;
+}
+.cm-wg-meta { color: #4B5563; font-size: .72rem; display: block; flex-shrink: 0; }
+.cm-wg-loc {
+    color: #6B7280; font-size: .68rem; display: block; flex-shrink: 0;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+
+/* 窄屏：不压缩七列，改为按天列表 */
+.cm-daily-list { display: none; }
+@media (max-width: 900px) {
+    .cm-wg-scroll { display: none; }
+    .cm-daily-list { display: block; margin-top: 12px; }
+    .cm-day {
+        background: #fff; border: 1px solid #E8EAF0; border-radius: 10px;
+        padding: 9px 12px; margin: 8px 0;
+    }
+    .cm-day-title { color: #4F46E5; font-weight: 600; margin-bottom: 6px; font-size: .9rem; }
+    .cm-day-item {
+        display: block; text-decoration: none; padding: 7px 9px; margin: 5px 0;
+        border-radius: 6px; font-size: .88rem; font-weight: 600;
+    }
+    .cm-day-item.course { background: #EEF2FF; border-left: 3px solid #4F46E5; color: #312E81; }
+    .cm-day-item.event  { background: #FFF4E6; border-left: 3px solid #EA580C; color: #7C2D12; }
+    .cm-day-meta { display: block; font-size: .76rem; font-weight: 400; color: #6B7280; margin-top: 2px; }
+    .cm-week-nav-label { text-align: left; padding-top: 0; }
+}
 </style>
 """
 

@@ -38,7 +38,8 @@ CREATE TABLE IF NOT EXISTS courses (
     start_time TEXT NOT NULL,   -- 'HH:MM'
     end_time   TEXT NOT NULL,   -- 'HH:MM'
     location   TEXT,
-    note       TEXT
+    note       TEXT,
+    week_start TEXT                     -- 所属周星期一 'YYYY-MM-DD'；NULL 表示每周重复
 );
 
 -- 学习记录：真实学习时长由用户主动录入，不自动伪造。
@@ -54,4 +55,5 @@ CREATE TABLE IF NOT EXISTS study_sessions (
 
 CREATE INDEX IF NOT EXISTS idx_tasks_deadline ON tasks(deadline);
 CREATE INDEX IF NOT EXISTS idx_courses_weekday ON courses(weekday);
+-- week_start 索引在 db.init_db() 的补列迁移之后创建，避免旧库缺列时建索引失败
 CREATE INDEX IF NOT EXISTS idx_sessions_studied ON study_sessions(studied_at);

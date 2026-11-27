@@ -14,7 +14,7 @@ import streamlit as st
 
 from database import db
 from services import report, suggestion
-from .ui import PRIORITY_CN, WEEKDAY_CN, card, card_html
+from pages.ui import PRIORITY_CN, WEEKDAY_CN, card, card_html
 
 
 def _today_label(today: date) -> str:

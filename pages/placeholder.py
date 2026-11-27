@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import streamlit as st
 
-from .ui import inject_css
+from pages.ui import inject_css
 
 
 def render_placeholder(name: str, desc: str) -> None:

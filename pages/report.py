@@ -15,7 +15,7 @@ import streamlit as st
 from agent.llm import build_llm
 from database import db
 from services import ai_review, report
-from .ui import PRIORITY_CN, inject_css
+from pages.ui import PRIORITY_CN, inject_css
 
 
 def _llm_instance():

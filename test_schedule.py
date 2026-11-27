@@ -261,7 +261,7 @@ def test_schedule_page_defaults_to_grid_view(testdb):
     at = AppTest.from_string(_app_source(), default_timeout=20).run()
     assert not at.exception, [str(e.value) for e in at.exception]
     assert at.get_by_key("sch_view").value == "grid"
-    assert any("本周课程表" in m.value for m in at.markdown)
+    assert any("本周" in m.value and "课程表" in m.value for m in at.markdown)
     assert any("高等数学" in m.value for m in at.markdown)
 
     at.get_by_key("sch_view").set_value("list")
@@ -339,3 +339,168 @@ def test_week_grid_has_scroll_wrapper(testdb):
     h = _build_week_grid_html(db.fetch_schedule())
     assert h.startswith('<div class="cm-wg-scroll"><div class="cm-week-grid">')
     assert h.endswith("</div></div>")
+
+
+# ---------- 真实周切换 ----------
+
+def test_week_start_of_returns_monday():
+    """周起点按周一计算，与 weekday=1 一致。"""
+    from datetime import date
+    assert db.week_start_of(date(2026, 11, 27)) == "2026-11-23"  # 星期五
+    assert db.week_start_of("2026-11-30") == "2026-11-30"        # 星期一
+
+
+def test_init_db_migrates_legacy_courses_table(tmp_path, monkeypatch):
+    """旧库 courses 表没有 week_start 时，init_db 必须幂等补列且不丢数据。
+
+    回归：曾把新索引写进 schema.sql，旧库在补列前执行脚本导致
+    'no such column: week_start'，整个应用无法启动。
+    """
+    import sqlite3
+
+    path = tmp_path / "legacy.db"
+    with sqlite3.connect(path) as conn:
+        conn.execute(
+            "CREATE TABLE courses (course_id INTEGER PRIMARY KEY AUTOINCREMENT, "
+            "kind TEXT NOT NULL DEFAULT 'course', name TEXT NOT NULL, "
+            "weekday INTEGER NOT NULL, start_time TEXT NOT NULL, end_time TEXT NOT NULL, "
+            "location TEXT, note TEXT)"
+        )
+        conn.execute("INSERT INTO courses (name, weekday, start_time, end_time) "
+                     "VALUES ('旧课程', 1, '08:00', '09:00')")
+
+    monkeypatch.setattr(db, "DB_PATH", path)
+    db.init_db(path)
+    with sqlite3.connect(path) as conn:
+        cols = {row[1] for row in conn.execute("PRAGMA table_info(courses)")}
+    assert "week_start" in cols
+    rows = db.fetch_schedule()
+    assert len(rows) == 1 and rows[0]["name"] == "旧课程" and rows[0]["week_start"] is None
+    db.init_db(path)  # 幂等
+    assert len(db.fetch_schedule()) == 1
+
+
+def test_fetch_schedule_filters_by_real_week(testdb):
+    """指定周 = 每周重复 + 该周专属；其他周专属不出现。"""
+    from datetime import date, timedelta
+    this_monday = db.week_start_of(date(2026, 11, 27))
+    next_monday = db.week_start_of(date(2026, 11, 27) + timedelta(days=7))
+    db.insert_schedule("每周高数", 1, "08:00", "09:00")
+    db.insert_schedule("本周讲座", 2, "10:00", "11:00", week_start=this_monday)
+    db.insert_schedule("下周考试", 3, "12:00", "13:00", week_start=next_monday)
+
+    this_week = db.fetch_schedule(week_start=this_monday)
+    names = [r["name"] for r in this_week]
+    assert "每周高数" in names and "本周讲座" in names
+    assert "下周考试" not in names
+    assert len(db.fetch_schedule()) == 3  # 不传周时保持旧行为
+
+
+def test_insert_schedule_validates_week_start(testdb):
+    """week_start 必须是周一的 YYYY-MM-DD，否则如实拒绝。"""
+    with pytest.raises(ValueError, match="星期一"):
+        db.insert_schedule("坏日期", 1, "08:00", "09:00", week_start="2026-11-27")
+    with pytest.raises(ValueError, match="所属周格式"):
+        db.insert_schedule("坏格式", 1, "08:00", "09:00", week_start="2026/11/23")
+
+
+def test_page_week_navigation_changes_visible_week(testdb):
+    """点上一周后周标签跟着变，且专属课程随之切换。"""
+    from datetime import date, timedelta
+    from streamlit.testing.v1 import AppTest
+
+    last_monday = db.week_start_of(date.today() - timedelta(days=7))
+    db.insert_schedule("上周专属", 1, "08:00", "09:00", week_start=last_monday)
+    at = AppTest.from_string(_app_source(), default_timeout=20).run()
+    assert not at.exception, [str(e.value) for e in at.exception]
+    assert "上周专属" not in "\n".join(m.value for m in at.markdown)
+
+    at.get_by_key("sch_week_prev").set_value(True)
+    at = at.run()
+    assert not at.exception, [str(e.value) for e in at.exception]
+    all_text = "\n".join(
+        str(getattr(e, "value", ""))
+        for attr in ("title", "markdown", "caption", "subheader", "info")
+        for e in getattr(at, attr, [])
+    )
+    assert "上一周" in all_text
+    assert "上周专属" in all_text
+
+    at.get_by_key("sch_week_today").set_value(True)
+    at = at.run()
+    assert not at.exception, [str(e.value) for e in at.exception]
+    assert at.session_state["sch_week_offset"] == 0
+
+
+def test_page_filters_by_weekday_and_name(testdb):
+    """星期与名称筛选同时生效，课程表与列表共用结果。"""
+    from streamlit.testing.v1 import AppTest
+
+    db.insert_schedule("高等数学", 1, "08:00", "09:00")
+    db.insert_schedule("英语听力", 3, "10:00", "11:00")
+    at = AppTest.from_string(_app_source(), default_timeout=20).run()
+    assert not at.exception, [str(e.value) for e in at.exception]
+
+    at.get_by_key("sch_filter_weekday").set_value(1)
+    at = at.run()
+    assert not at.exception, [str(e.value) for e in at.exception]
+    grid = "\n".join(m.value for m in at.markdown)
+    assert "高等数学" in grid and "英语听力" not in grid
+
+    at.get_by_key("sch_filter_name").set_value("不存在")
+    at = at.run()
+    assert any("筛选结果为空" in i.value for i in at.info)
+
+
+# ---------- 课程表卡片可读性 ----------
+
+def test_week_grid_card_shows_name_time_location_and_edit_link(testdb):
+    """卡片显示名称、时间、地点，且点击可跳到编辑。"""
+    from pages.schedule import _build_week_grid_html
+
+    row = db.insert_schedule("高等数学", 1, "08:00", "09:40", "course", "教三-201")
+    h = _build_week_grid_html([row])
+    assert f'href="?edit={row["course_id"]}"' in h
+    assert 'class="cm-wg-item course"' in h
+    assert "高等数学" in h
+    assert "08:00–09:40" in h
+    assert "教三-201" in h
+
+
+def test_course_and_event_keep_distinct_colors(testdb):
+    """课程蓝、日程橙：课程表、每日列表、列表 chip 三处规则一致。"""
+    from pages.schedule import _build_daily_list_html, _build_week_grid_html
+
+    course = db.insert_schedule("高数", 1, "08:00", "09:00", "course")
+    event = db.insert_schedule("英语角", 5, "19:00", "20:00", "event")
+    grid = _build_week_grid_html([course, event])
+    daily = _build_daily_list_html([course, event])
+    for markup in (grid, daily):
+        assert f'class="cm-wg-item course"' in markup or 'class="cm-day-item course"' in markup
+        assert 'class="cm-wg-item event"' in markup or 'class="cm-day-item event"' in markup
+
+
+def test_daily_list_is_narrow_screen_fallback(testdb):
+    """窄屏每日列表按星期分组，不与七列同时使用。"""
+    from pages.schedule import _build_daily_list_html
+
+    db.insert_schedule("高数", 1, "08:00", "09:00", "course", "教三-201")
+    db.insert_schedule("英语角", 5, "19:00", "20:00", "event")
+    h = _build_daily_list_html(db.fetch_schedule())
+    assert h.startswith('<div class="cm-daily-list">')
+    assert "星期一" in h and "星期五" in h
+    assert "教三-201" in h
+    assert 'href="?edit=' in h
+
+
+def test_click_card_opens_edit_form(testdb):
+    """卡片 ?edit=ID 链接会切到列表并展开对应编辑表单。"""
+    from streamlit.testing.v1 import AppTest
+
+    row = db.insert_schedule("高等数学", 1, "08:00", "09:40")
+    at = AppTest.from_string(_app_source(), default_timeout=20).run()
+    at.query_params["edit"] = str(row["course_id"])
+    at = at.run()
+    assert not at.exception, [str(e.value) for e in at.exception]
+    assert at.get_by_key("sch_view").value == "list"
+    assert at.session_state[f"sch_editing_{row['course_id']}"] is True
