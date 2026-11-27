@@ -166,6 +166,97 @@ def completion_trend(days: int = 7, today: date | None = None) -> list[dict]:
     return result
 
 
+def period_bounds(period: str, today: date | None = None) -> tuple[date, date]:
+    """返回 day/week/month 的统计区间 [起始日, 结束日]（含两端）。"""
+    t = today or date.today()
+    if period == "day":
+        return t, t
+    if period == "week":
+        start = week_start(t)
+        return start, start + timedelta(days=6)
+    if period == "month":
+        start = t.replace(day=1)
+        next_month = (start + timedelta(days=32)).replace(day=1)
+        return start, next_month - timedelta(days=1)
+    raise ValueError("统计周期必须是 day / week / month")
+
+
+def period_study_minutes(period: str, today: date | None = None) -> dict:
+    """按日/周/月汇总真实学习时长，数据只来自 study_sessions。"""
+    start, end = period_bounds(period, today)
+    rows = db.fetch_study_sessions(date_from=start.isoformat(), date_to=end.isoformat())
+    return {
+        "period": period,
+        "start": start.isoformat(),
+        "end": end.isoformat(),
+        "minutes": sum(r["minutes"] for r in rows),
+        "days_active": len({r["studied_at"] for r in rows}),
+        "sessions": len(rows),
+    }
+
+
+def subject_distribution(days: int = 7, today: date | None = None) -> list[dict]:
+    """近 N 天各科学习时长分布（降序）。
+
+    科目名优先取关联课程名，其次关联任务名，再退回到手动填写的 subject；
+    都没有时如实标为「未分类」，不编造名称。
+    """
+    t = today or date.today()
+    start = t - timedelta(days=days - 1)
+    rows = db.fetch_study_sessions(date_from=start.isoformat(), date_to=t.isoformat())
+    task_names = {r["task_id"]: r["title"] for r in db.fetch_tasks()}
+    course_names = {r["course_id"]: r["name"] for r in db.fetch_schedule()}
+    by_subject: dict[str, int] = {}
+    for r in rows:
+        if r.get("course_id") in course_names:
+            label = course_names[r["course_id"]]
+        elif r.get("task_id") in task_names:
+            label = task_names[r["task_id"]]
+        elif r.get("subject"):
+            label = r["subject"]
+        else:
+            label = "未分类"
+        by_subject[label] = by_subject.get(label, 0) + r["minutes"]
+    return [
+        {"subject": name, "minutes": mins}
+        for name, mins in sorted(by_subject.items(), key=lambda kv: (-kv[1], kv[0]))
+    ]
+
+
+def goal_status(today: date | None = None) -> dict:
+    """本周目标与实际对比；未设置目标时 goal=None，不替用户编造目标。"""
+    t = today or date.today()
+    raw = db.get_setting("weekly_study_goal_minutes")
+    goal = int(raw) if raw and raw.isdigit() and int(raw) > 0 else None
+    actual = period_study_minutes("week", t)["minutes"]
+    if goal is None:
+        return {"goal": None, "actual": actual, "percent": None, "remaining": None, "met": False}
+    return {
+        "goal": goal,
+        "actual": actual,
+        "percent": round(actual / goal * 100, 1),
+        "remaining": max(goal - actual, 0),
+        "met": actual >= goal,
+    }
+
+
+def data_sufficiency(today: date | None = None) -> dict:
+    """判断本周数据是否足以支撑有意义的 AI 总结，并说明缺什么。"""
+    t = today or date.today()
+    study = period_study_minutes("week", t)
+    created = weekly_completion(today=t)["total"]
+    reasons = []
+    if study["days_active"] == 0:
+        reasons.append("本周暂无学习记录")
+    elif study["days_active"] < 2:
+        reasons.append("本周仅 1 天有学习记录")
+    if study["minutes"] < 60:
+        reasons.append("本周学习时长不足 60 分钟")
+    if created == 0:
+        reasons.append("本周暂无新建任务")
+    return {"sufficient": not reasons, "reasons": reasons}
+
+
 def build_snapshot(today: date | None = None) -> dict:
     """组装一份完整统计快照，供页面展示与 AI 复盘共用（同一份真实数据）。"""
     t = today or date.today()
@@ -183,6 +274,12 @@ def build_snapshot(today: date | None = None) -> dict:
         "study_daily": study,
         "study_total_minutes": sum(d["minutes"] for d in study),
         "study_days_active": sum(1 for d in study if d["minutes"] > 0),
+        "study_today": period_study_minutes("day", t),
+        "study_week": period_study_minutes("week", t),
+        "study_month": period_study_minutes("month", t),
+        "subject_distribution": subject_distribution(days=7, today=t),
+        "goal": goal_status(today=t),
+        "data_sufficiency": data_sufficiency(today=t),
         "completion_trend": finish,
         "unfinished": {
             "total": unfin["total"],

@@ -5,7 +5,8 @@
 
 from __future__ import annotations
 
-from datetime import date, timedelta
+import sqlite3
+from datetime import date, datetime, timedelta
 
 import pytest
 
@@ -276,3 +277,191 @@ def test_report_page_with_charts_renders_without_error(testdb):
     at = AppTest.from_string(_app_source(), default_timeout=20).run()
     assert not at.exception, [str(e.value) for e in at.exception]
     assert not at.error, [e.value for e in at.error]
+
+
+# ---------- 学习计时器：真实计时、暂停、关联与落库 ----------
+
+def test_study_timer_lifecycle(testdb):
+    task = db.insert_task("复习高数")
+    t0 = datetime(2026, 11, 27, 14, 0, 0)
+    db.start_study_timer(task_id=task["task_id"], now=t0)
+
+    t1 = t0 + timedelta(minutes=30)
+    assert db.get_study_timer(now=t1)["elapsed_seconds"] == 1800
+    db.pause_study_timer(now=t1)
+    # 暂停后即使过了很久，累计秒数也不增加
+    paused_at = t1 + timedelta(hours=2)
+    assert db.get_study_timer(now=paused_at)["elapsed_seconds"] == 1800
+
+    db.resume_study_timer(now=paused_at)
+    stopped_at = paused_at + timedelta(minutes=15)
+    result = db.stop_study_timer(now=stopped_at)
+
+    assert result["minutes"] == 45
+    assert result["session"]["task_id"] == task["task_id"]
+    assert result["session"]["studied_at"] == "2026-11-27"
+    assert db.get_study_timer(now=stopped_at) is None
+    assert len(db.fetch_study_sessions()) == 1
+
+
+def test_study_timer_short_session_is_discarded(testdb):
+    t0 = datetime(2026, 11, 27, 14, 0, 0)
+    db.start_study_timer(now=t0)
+    result = db.stop_study_timer(now=t0 + timedelta(seconds=50))
+    assert result["minutes"] == 0
+    assert result["discarded"] is True
+    assert result["session"] is None
+    assert db.fetch_study_sessions() == []
+
+
+def test_study_timer_rejects_duplicate_and_bad_target(testdb):
+    t0 = datetime(2026, 11, 27, 14, 0, 0)
+    db.start_study_timer(now=t0)
+    with pytest.raises(ValueError, match="已有学习计时"):
+        db.start_study_timer(now=t0)
+    db.cancel_study_timer(now=t0)
+    with pytest.raises(ValueError, match="不存在"):
+        db.start_study_timer(task_id=999, now=t0)
+
+
+def test_manual_session_can_link_task_and_course(testdb):
+    task = db.insert_task("英语作业")
+    course = db.insert_schedule("高等数学", 1, "08:00", "09:00")
+    row = db.insert_study_session(
+        30, "2026-11-27", task_id=task["task_id"], course_id=course["course_id"]
+    )
+    assert row["task_id"] == task["task_id"]
+    assert row["course_id"] == course["course_id"]
+    with pytest.raises(ValueError, match="不存在"):
+        db.insert_study_session(30, "2026-11-27", course_id=999)
+
+
+def test_init_db_migrates_legacy_study_schema(tmp_path, monkeypatch):
+    """旧库只有 5 列时补关联列与新表，且不丢原有学习记录。"""
+    path = tmp_path / "legacy.db"
+    with sqlite3.connect(path) as conn:
+        conn.execute(
+            "CREATE TABLE study_sessions (id INTEGER PRIMARY KEY AUTOINCREMENT, "
+            "minutes INTEGER NOT NULL, studied_at TEXT NOT NULL, subject TEXT, "
+            "note TEXT, created_at TEXT NOT NULL)"
+        )
+        conn.execute(
+            "INSERT INTO study_sessions (minutes, studied_at, subject, note, created_at) "
+            "VALUES (30, '2026-11-26', '高数', '', '2026-11-26T10:00:00')"
+        )
+    monkeypatch.setattr(db, "DB_PATH", path)
+    db.init_db(path)
+    cols = {r[1] for r in sqlite3.connect(path).execute("PRAGMA table_info(study_sessions)")}
+    assert {"task_id", "course_id"}.issubset(cols)
+    tables = {r[0] for r in sqlite3.connect(path).execute(
+        "SELECT name FROM sqlite_master WHERE type='table'"
+    )}
+    assert {"study_timer", "app_settings"}.issubset(tables)
+    assert db.fetch_study_sessions()[0]["subject"] == "高数"
+
+
+# ---------- 日/周/月统计、科目分布、目标对比 ----------
+
+def test_period_study_minutes(testdb):
+    today = date(2026, 11, 27)  # 周五
+    db.insert_study_session(60, "2026-11-27")
+    db.insert_study_session(30, "2026-11-23")  # 本周一
+    db.insert_study_session(120, "2026-11-01")  # 本月
+    db.insert_study_session(999, "2026-10-31")  # 上月，不应计入
+    assert report.period_study_minutes("day", today)["minutes"] == 60
+    assert report.period_study_minutes("week", today)["minutes"] == 90
+    assert report.period_study_minutes("month", today)["minutes"] == 210
+
+
+def test_subject_distribution_prefers_linked_names(testdb):
+    today = date(2026, 11, 27)
+    task = db.insert_task("英语作业")
+    course = db.insert_schedule("高等数学", 1, "08:00", "09:00")
+    db.insert_study_session(30, today.isoformat(), "手动科目", task_id=task["task_id"])
+    db.insert_study_session(50, today.isoformat(), course_id=course["course_id"])
+    db.insert_study_session(20, today.isoformat())
+    result = {r["subject"]: r["minutes"] for r in report.subject_distribution(today=today)}
+    assert result == {"高等数学": 50, "英语作业": 30, "未分类": 20}
+
+
+def test_goal_status_and_setting(testdb):
+    today = date(2026, 11, 27)
+    db.insert_study_session(90, today.isoformat())
+    assert report.goal_status(today=today)["goal"] is None  # 未设置时不替用户假定
+    db.set_setting("weekly_study_goal_minutes", 180)
+    status = report.goal_status(today=today)
+    assert status["percent"] == 50.0
+    assert status["remaining"] == 90
+    assert status["met"] is False
+    with pytest.raises(ValueError):
+        db.set_setting("weekly_study_goal_minutes", -1)
+    db.set_setting("weekly_study_goal_minutes", None)
+    assert db.get_setting("weekly_study_goal_minutes") is None
+
+
+def test_snapshot_contains_analysis_and_sufficiency(testdb):
+    today = date(2026, 11, 27)
+    db.insert_study_session(60, "2026-11-26")
+    db.insert_study_session(60, "2026-11-27")
+    db.insert_task("本周任务")
+    snapshot = report.build_snapshot(today=today)
+    assert snapshot["study_week"]["minutes"] == 120
+    assert snapshot["study_month"]["minutes"] == 120
+    assert len(snapshot["subject_distribution"]) >= 1
+    assert snapshot["data_sufficiency"]["sufficient"] is True
+
+
+def test_ai_review_marks_insufficient_data(testdb):
+    empty = report.build_snapshot(today=date(2026, 11, 27))
+    assert empty["data_sufficiency"]["sufficient"] is False
+    text = ai_review.generate_weekly_review(empty).text
+    assert "【数据不足】" in text
+    assert "本周暂无学习记录" in text
+
+    db.insert_study_session(60, "2026-11-26")
+    db.insert_study_session(60, "2026-11-27")
+    db.insert_task("本周任务")
+    enough = report.build_snapshot(today=date(2026, 11, 27))
+    assert enough["data_sufficiency"]["sufficient"] is True
+    assert "【数据不足】" not in ai_review.generate_weekly_review(enough).text
+
+
+# ---------- 页面：计时器与分析区 ----------
+
+def test_report_page_timer_buttons_and_analysis(testdb):
+    from streamlit.testing.v1 import AppTest
+
+    today = date.today()
+    db.insert_study_session(60, today.isoformat(), "高数")
+    db.set_setting("weekly_study_goal_minutes", 120)
+    at = AppTest.from_string(_app_source(), default_timeout=20).run()
+    assert not at.exception, [str(e.value) for e in at.exception]
+    all_text = " ".join(
+        str(getattr(e, "value", ""))
+        for attr in ("title", "markdown", "caption", "subheader", "info")
+        for e in getattr(at, attr, [])
+    )
+    assert "学习计时器" in all_text
+    assert "学习时长与分布" in all_text
+    assert "近 7 天科目学习分布" in all_text
+    assert "本周学习目标" in all_text
+    assert any("开始学习" in (b.label or "") for b in at.button)
+
+    at.get_by_key("timer_start").set_value(True)
+    at = at.run()
+    assert not at.exception, [str(e.value) for e in at.exception]
+    assert db.get_study_timer() is not None
+    at.get_by_key("timer_pause").set_value(True)
+    at = at.run()
+    assert not at.exception, [str(e.value) for e in at.exception]
+    at.get_by_key("timer_cancel").set_value(True)
+    at = at.run()
+    assert db.get_study_timer() is None
+
+
+def test_report_page_shows_data_insufficiency_warning(testdb):
+    from streamlit.testing.v1 import AppTest
+
+    at = AppTest.from_string(_app_source(), default_timeout=20).run()
+    assert not at.exception, [str(e.value) for e in at.exception]
+    assert any("【数据不足】" in w.value for w in at.warning)

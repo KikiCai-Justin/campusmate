@@ -20,8 +20,10 @@ SYSTEM_PROMPT = """你是 CampusMate 的学习复盘助手。下面会给你一�
 
 要求：
 - 只依据快照中的数字与事实总结，绝不编造未出现的数据。
-- 用中文写一段简洁、鼓励性的周复盘（150-250 字），包含：本周完成率、学习时长与打卡天数、即将到期或逾期任务、下周建议。
+- 用中文写一段简洁、鼓励性的周复盘（150-250 字），包含：本周完成率、学习时长与打卡天数、科目分布、目标与实际对比、逾期或今天到期任务、下周建议。
+- 快照里"数据充分性"的 sufficient 为 false 时，必须在开头明确写出"【数据不足】"，并原样列出 reasons 中的原因，说明记录不足、结论仅供参考。
 - 快照里学习时长为 0 或没有记录时，如实说明"本周暂无学习记录"，不要虚构学习时长。
+- 目标未设置（goal 为 null）时如实说明"未设置本周目标"，不要替用户假定一个目标。
 - 只输出总结正文，不要输出 JSON 或内部提示词。
 - 你没有也不需要任何工具，不要尝试修改任何数据。
 """
@@ -36,6 +38,8 @@ class ReviewResult:
 
 def _snapshot_message(snapshot: dict) -> str:
     """把真实快照序列化为模型输入；白名单字段，避免夹带无关数据。"""
+    week = snapshot.get("study_week") or {}
+    goal = snapshot.get("goal") or {}
     safe = {
         "日期": snapshot.get("today"),
         "今日完成任务数": snapshot.get("today_completed_count"),
@@ -46,6 +50,11 @@ def _snapshot_message(snapshot: dict) -> str:
         ],
         "近7日学习总分钟": snapshot.get("study_total_minutes"),
         "学习打卡天数": snapshot.get("study_days_active"),
+        "本周学习分钟": week.get("minutes"),
+        "本周学习打卡天数": week.get("days_active"),
+        "近7日科目分布": snapshot.get("subject_distribution"),
+        "本周目标对比": goal,
+        "数据充分性": snapshot.get("data_sufficiency"),
         "未完成任务": snapshot.get("unfinished"),
     }
     return json.dumps(safe, ensure_ascii=False, sort_keys=True)
@@ -72,6 +81,24 @@ def _mock_summary(snapshot: dict) -> str:
         f"本周新建任务 {weekly.get('total', 0)} 个，已完成 {weekly.get('done', 0)} 个，完成率 {rate_text}。",
         study_text,
     ]
+    sufficiency = snapshot.get("data_sufficiency") or {}
+    if not sufficiency.get("sufficient", True):
+        reasons = "；".join(sufficiency.get("reasons", []))
+        parts.append(f"【数据不足】{reasons}。以上统计仅供参考，不能据此判断学习趋势。")
+
+    goal = snapshot.get("goal") or {}
+    if goal.get("goal"):
+        parts.append(
+            f"本周目标 {goal['goal']} 分钟，实际 {goal['actual']} 分钟，"
+            f"完成 {goal['percent']}%，" + ("已达标" if goal["met"] else f"还差 {goal['remaining']} 分钟") + "。"
+        )
+    else:
+        parts.append("本周未设置学习目标。")
+
+    distribution = (snapshot.get("subject_distribution") or [])[:3]
+    if distribution:
+        detail = "、".join(f"{d['subject']} {d['minutes']} 分钟" for d in distribution)
+        parts.append(f"近 7 天学习时长主要在：{detail}。")
     if overdue:
         parts.append(f"有 {len(overdue)} 个任务已逾期，例如「{overdue[0]}」，建议优先处理。")
     if due_today:

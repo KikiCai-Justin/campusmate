@@ -64,9 +64,16 @@ def init_db(path: str | Path | None = None) -> Path:
         if "week_start" not in course_columns:
             # 老库补列：NULL 代表「每周重复」，旧数据语义保持不变
             conn.execute("ALTER TABLE courses ADD COLUMN week_start TEXT")
+        session_columns = {row[1] for row in conn.execute("PRAGMA table_info(study_sessions)")}
+        if "task_id" not in session_columns:
+            conn.execute("ALTER TABLE study_sessions ADD COLUMN task_id INTEGER")
+        if "course_id" not in session_columns:
+            conn.execute("ALTER TABLE study_sessions ADD COLUMN course_id INTEGER")
         # 索引在迁移之后建，避免旧库缺列时 executescript 里的索引创建失败
         conn.execute("CREATE INDEX IF NOT EXISTS idx_tasks_completed ON tasks(completed_at)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_courses_week_start ON courses(week_start)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_sessions_task ON study_sessions(task_id)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_sessions_course ON study_sessions(course_id)")
     return target
 
 
@@ -453,19 +460,31 @@ def validate_study_session(
 
 
 def insert_study_session(
-    minutes: int, studied_at: str, subject: str | None = None, note: str | None = None
+    minutes: int, studied_at: str, subject: str | None = None, note: str | None = None,
+    task_id: int | None = None, course_id: int | None = None,
 ) -> dict:
-    """录入一条真实学习记录，返回含真实 id 的完整行；校验失败抛 ValueError。"""
+    """录入一条真实学习记录，可关联任务/课程；返回含真实 id 的完整行。"""
     error = validate_study_session(minutes, studied_at, subject)
     if error:
         raise ValueError(error)
-    cur = execute(
-        "INSERT INTO study_sessions (minutes, studied_at, subject, note, created_at) "
-        "VALUES (?, ?, ?, ?, ?)",
-        (minutes, studied_at, subject, note, _now()),
-    )
-    rows = query("SELECT * FROM study_sessions WHERE id = ?", (cur["lastrowid"],))
-    return rows[0]
+    with connect() as conn:
+        if task_id is not None and conn.execute(
+            "SELECT 1 FROM tasks WHERE task_id = ?", (task_id,)
+        ).fetchone() is None:
+            raise ValueError("关联的任务不存在")
+        if course_id is not None and conn.execute(
+            "SELECT 1 FROM courses WHERE course_id = ?", (course_id,)
+        ).fetchone() is None:
+            raise ValueError("关联的课程不存在")
+        cur = conn.execute(
+            "INSERT INTO study_sessions "
+            "(minutes, studied_at, subject, note, created_at, task_id, course_id) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (minutes, studied_at, subject, note, _now(), task_id, course_id),
+        )
+        return dict(conn.execute(
+            "SELECT * FROM study_sessions WHERE id = ?", (cur.lastrowid,)
+        ).fetchone())
 
 
 def fetch_study_sessions(
@@ -490,6 +509,177 @@ def delete_study_session(session_id: int) -> bool:
     if not isinstance(session_id, int) or session_id <= 0:
         raise ValueError("记录 ID 无效")
     return execute("DELETE FROM study_sessions WHERE id = ?", (session_id,))["rowcount"] > 0
+
+
+# ============ 学习计时器（真实计时，结束才落库） ============
+
+def _timer_row(conn) -> dict | None:
+    row = conn.execute("SELECT * FROM study_timer WHERE id = 1").fetchone()
+    return dict(row) if row else None
+
+
+def _elapsed_seconds(timer: dict, now: datetime) -> int:
+    """已累计秒数 = 暂停前累计 + 当前 running 段已走时间（不提前落库）。"""
+    total = int(timer.get("accumulated_seconds") or 0)
+    if timer.get("status") == "running" and timer.get("started_at"):
+        start = datetime.fromisoformat(timer["started_at"])
+        total += max(0, int((now - start).total_seconds()))
+    return total
+
+
+def _validate_timer_target(conn, task_id, course_id) -> None:
+    if task_id is not None:
+        if isinstance(task_id, bool) or not isinstance(task_id, int) or task_id <= 0:
+            raise ValueError("关联任务无效")
+        if conn.execute("SELECT 1 FROM tasks WHERE task_id = ?", (task_id,)).fetchone() is None:
+            raise ValueError("关联的任务不存在")
+    if course_id is not None:
+        if isinstance(course_id, bool) or not isinstance(course_id, int) or course_id <= 0:
+            raise ValueError("关联课程无效")
+        if conn.execute("SELECT 1 FROM courses WHERE course_id = ?", (course_id,)).fetchone() is None:
+            raise ValueError("关联的课程不存在")
+
+
+def get_study_timer(now: datetime | None = None) -> dict | None:
+    """读取当前计时器；idle 或无记录返回 None。elapsed_seconds 为实时估算值。"""
+    now = now or datetime.now()
+    with connect() as conn:
+        timer = _timer_row(conn)
+    if not timer or timer["status"] == "idle":
+        return None
+    timer["elapsed_seconds"] = _elapsed_seconds(timer, now)
+    return timer
+
+
+def start_study_timer(
+    task_id: int | None = None, course_id: int | None = None,
+    subject: str | None = None, note: str | None = None,
+    now: datetime | None = None,
+) -> dict:
+    """开始一段学习计时；已有进行中/暂停的计时器时拒绝，避免重复计时。"""
+    now = now or datetime.now()
+    if subject is not None and not isinstance(subject, str):
+        raise ValueError("科目必须是文本")
+    with connect() as conn:
+        timer = _timer_row(conn)
+        if timer and timer["status"] != "idle":
+            raise ValueError("已有学习计时在进行，请先结束或放弃")
+        _validate_timer_target(conn, task_id, course_id)
+        conn.execute(
+            "INSERT INTO study_timer "
+            "(id, status, started_at, accumulated_seconds, task_id, course_id, subject, note, updated_at) "
+            "VALUES (1, 'running', ?, 0, ?, ?, ?, ?, ?) "
+            "ON CONFLICT(id) DO UPDATE SET status='running', started_at=excluded.started_at, "
+            "accumulated_seconds=0, task_id=excluded.task_id, course_id=excluded.course_id, "
+            "subject=excluded.subject, note=excluded.note, updated_at=excluded.updated_at",
+            (now.isoformat(timespec="seconds"), task_id, course_id, subject or None, note or None,
+             now.isoformat(timespec="seconds")),
+        )
+        return dict(conn.execute("SELECT * FROM study_timer WHERE id = 1").fetchone())
+
+
+def pause_study_timer(now: datetime | None = None) -> dict:
+    """暂停计时，把当前段真实秒数并入累计值。"""
+    now = now or datetime.now()
+    with connect() as conn:
+        timer = _timer_row(conn)
+        if not timer or timer["status"] != "running":
+            raise ValueError("当前没有正在计时的学习")
+        acc = _elapsed_seconds(timer, now)
+        conn.execute(
+            "UPDATE study_timer SET status='paused', started_at=NULL, "
+            "accumulated_seconds=?, updated_at=? WHERE id = 1",
+            (acc, now.isoformat(timespec="seconds")),
+        )
+        return dict(conn.execute("SELECT * FROM study_timer WHERE id = 1").fetchone())
+
+
+def resume_study_timer(now: datetime | None = None) -> dict:
+    """继续已暂停的计时。"""
+    now = now or datetime.now()
+    with connect() as conn:
+        timer = _timer_row(conn)
+        if not timer or timer["status"] != "paused":
+            raise ValueError("当前没有已暂停的学习计时")
+        conn.execute(
+            "UPDATE study_timer SET status='running', started_at=?, updated_at=? WHERE id = 1",
+            (now.isoformat(timespec="seconds"), now.isoformat(timespec="seconds")),
+        )
+        return dict(conn.execute("SELECT * FROM study_timer WHERE id = 1").fetchone())
+
+
+def _reset_timer(conn, now: datetime) -> None:
+    conn.execute(
+        "UPDATE study_timer SET status='idle', started_at=NULL, accumulated_seconds=0, "
+        "task_id=NULL, course_id=NULL, subject=NULL, note=NULL, updated_at=? WHERE id = 1",
+        (now.isoformat(timespec="seconds"),),
+    )
+
+
+def stop_study_timer(now: datetime | None = None) -> dict:
+    """结束计时并生成真实学习记录。不足 1 分钟如实丢弃，不补 1 分钟。"""
+    now = now or datetime.now()
+    with connect() as conn:
+        timer = _timer_row(conn)
+        if not timer or timer["status"] == "idle":
+            raise ValueError("当前没有学习计时")
+        total_seconds = _elapsed_seconds(timer, now)
+        minutes = total_seconds // 60
+        result = {"seconds": total_seconds, "minutes": minutes, "session": None, "discarded": minutes < 1}
+        if minutes >= 1:
+            cur = conn.execute(
+                "INSERT INTO study_sessions "
+                "(minutes, studied_at, subject, note, created_at, task_id, course_id) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (minutes, now.date().isoformat(), timer.get("subject"), timer.get("note"),
+                 now.isoformat(timespec="seconds"), timer.get("task_id"), timer.get("course_id")),
+            )
+            result["session"] = dict(conn.execute(
+                "SELECT * FROM study_sessions WHERE id = ?", (cur.lastrowid,)
+            ).fetchone())
+        _reset_timer(conn, now)
+        return result
+
+
+def cancel_study_timer(now: datetime | None = None) -> bool:
+    """放弃当前计时，不生成任何学习记录。"""
+    now = now or datetime.now()
+    with connect() as conn:
+        timer = _timer_row(conn)
+        if not timer or timer["status"] == "idle":
+            return False
+        _reset_timer(conn, now)
+        return True
+
+
+# ============ 用户设置（目标学习时长） ============
+
+ALLOWED_SETTING_KEYS = ("weekly_study_goal_minutes",)
+
+
+def get_setting(key: str, default: str | None = None) -> str | None:
+    """读取白名单设置；未设置时返回 default。"""
+    if key not in ALLOWED_SETTING_KEYS:
+        raise ValueError("不支持的设置项")
+    rows = query("SELECT value FROM app_settings WHERE key = ?", (key,))
+    return rows[0]["value"] if rows else default
+
+
+def set_setting(key: str, value: str | int | None) -> None:
+    """写入白名单设置；value=None 表示删除该项。"""
+    if key not in ALLOWED_SETTING_KEYS:
+        raise ValueError("不支持的设置项")
+    if value is None:
+        execute("DELETE FROM app_settings WHERE key = ?", (key,))
+        return
+    text = str(value)
+    if not text.isdigit() or int(text) > 100000:
+        raise ValueError("设置值必须是 0 至 100000 的整数")
+    execute(
+        "INSERT INTO app_settings (key, value) VALUES (?, ?) "
+        "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+        (key, text),
+    )
 
 
 # ============ 导出与备份（TODO，保持骨架） ============
