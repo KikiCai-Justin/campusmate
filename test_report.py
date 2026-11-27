@@ -236,3 +236,43 @@ def test_report_page_with_real_data(testdb):
     cards = [m.value for m in at.markdown if "cm-value" in m.value]
     assert any(">1<" in c for c in cards)                  # 今日完成数 = 1
     assert any("分钟" in c for c in cards)                 # 学习时长卡片
+
+
+# ---------- 趋势图：标准时序数据（阶段 1） ----------
+
+def test_study_frame_is_standard_time_series(testdb):
+    """7 天齐全、含 0 值日，横轴按日期而非把日期当系列名。"""
+    from pages import report as report_page
+
+    today = date.today()
+    db.insert_study_session(45, today.isoformat(), subject="高数")
+    frame = report_page._study_frame(report.build_snapshot(today=today))
+    assert list(frame.columns) == ["日期", "学习分钟"]
+    assert len(frame) == 7
+    assert frame["学习分钟"].sum() == 45
+    assert (frame["学习分钟"] == 0).any(), "没有记录的日子必须保留为 0"
+
+
+def test_completion_frame_is_standard_time_series(testdb):
+    from pages import report as report_page
+
+    today = date.today()
+    row = db.insert_task("今天完成的任务")
+    db.mark_task_done(row["task_id"])
+    frame = report_page._completion_frame(report.build_snapshot(today=today))
+    assert list(frame.columns) == ["日期", "完成任务数"]
+    assert len(frame) == 7
+    assert frame["完成任务数"].sum() >= 1
+    assert (frame["完成任务数"] == 0).any()
+
+
+def test_report_page_with_charts_renders_without_error(testdb):
+    from streamlit.testing.v1 import AppTest
+
+    today = date.today()
+    db.insert_study_session(45, today.isoformat())
+    row = db.insert_task("今天完成的任务")
+    db.mark_task_done(row["task_id"])
+    at = AppTest.from_string(_app_source(), default_timeout=20).run()
+    assert not at.exception, [str(e.value) for e in at.exception]
+    assert not at.error, [e.value for e in at.error]

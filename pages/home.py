@@ -1,7 +1,6 @@
 """首页：今日日期、今日课程、待办事项、本周学习时间。
 
-数据全部来自本地 SQLite 数据库；当前为空表，因此显示真实空状态。
-不写入任何示例数据，不调用尚未开发的 Agent / 工具层。
+数据全部来自本地 SQLite 数据库，无示例或伪造数据；统计口径复用 services.report。
 """
 
 from __future__ import annotations
@@ -12,6 +11,7 @@ from datetime import date
 import streamlit as st
 
 from database import db
+from services import report
 from .ui import PRIORITY_CN, WEEKDAY_CN, card, list_items
 
 
@@ -74,7 +74,15 @@ def home_page() -> None:
     with middle:
         _render_tasks(todo_tasks)
     with right:
-        # 本周学习时间没有数据源，如实显示 0，不编造统计
-        card("本周学习时间", "0 分钟", "暂无学习记录（本版本尚未接入学习时长统计）")
+        # 本周学习时间读真实 study_sessions，与学习报告共用统计口径
+        weekly = report.weekly_study_minutes(today=today)
+        if weekly["minutes"]:
+            note = f"本周 {weekly['days_active']} 天有学习记录（{weekly['week_start']} 起）"
+        else:
+            note = "本周暂无学习记录，可到「学习报告」录入"
+        card("本周学习时间", f"{weekly['minutes']} 分钟", note)
 
-    st.caption("数据来自本地数据库 campusmate.db（当前为空）；本页不展示任何示例或伪造数据。")
+    st.caption(
+        "数据来自本地数据库 campusmate.db：课程、任务与学习记录均为真实录入内容，"
+        "本页不展示任何示例或伪造数据。"
+    )

@@ -147,3 +147,50 @@ def test_history_limit(testdb):
 
 def test_json_to_draft_invalid():
     assert json_to_draft("not json") is None
+
+
+# ---------- 多轮对话上下文（阶段 1） ----------
+
+def test_history_for_llm_keeps_duplicate_text(testdb):
+    """用户重复发送相同文案时，历史消息不能被误删。"""
+    from pages.chat import _history_for_llm
+
+    db.insert_chat_message("user", "同样的消息")
+    db.insert_chat_message("assistant", "回复一")
+    db.insert_chat_message("user", "同样的消息")
+    history = _history_for_llm()
+    assert len(history) == 3
+    assert [h["content"] for h in history].count("同样的消息") == 2
+
+
+def test_history_for_llm_converts_task_draft(testdb):
+    """task_draft 在库里是 JSON，回传模型前必须转成可读中文。"""
+    from pages.chat import _history_for_llm
+
+    db.insert_chat_message(
+        "assistant",
+        draft_to_json({"title": "复习高数", "priority": "high", "deadline": ""}),
+        kind="task_draft", intent="extract_task_info",
+    )
+    history = _history_for_llm()
+    assert len(history) == 1
+    assert "任务草稿" in history[0]["content"]
+    assert "复习高数" in history[0]["content"]
+    assert "{" not in history[0]["content"]
+
+
+def test_chat_page_repeated_input_keeps_history(testdb):
+    """端到端：连续两次相同输入，数据库应保留 2 条用户 + 2 条助手消息。"""
+    from streamlit.testing.v1 import AppTest
+
+    src = (
+        "import streamlit as st\n"
+        "from pages.chat import chat_page\n"
+        "chat_page()\n"
+    )
+    for _ in range(2):
+        at = AppTest.from_string(src, default_timeout=20).run()
+        at.chat_input[0].set_value("同样的消息").run()
+    rows = db.fetch_chat_messages()
+    assert sum(1 for r in rows if r["role"] == "user") == 2
+    assert sum(1 for r in rows if r["role"] == "assistant") == 2

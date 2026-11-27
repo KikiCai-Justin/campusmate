@@ -268,3 +268,74 @@ def test_schedule_page_defaults_to_grid_view(testdb):
     at = at.run()
     assert not at.exception, [str(e.value) for e in at.exception]
     assert any("✏️ 编辑" in (b.label or "") for b in at.button)
+
+
+# ---------- 课程表可读性修复（阶段 1） ----------
+
+def test_week_grid_conflicting_blocks_are_side_by_side(testdb):
+    """实测场景：08:00-09:40 与 09:55-12:30 共用 09:30 格，必须并排而非遮挡。"""
+    import re
+    from pages.schedule import _build_week_grid_html
+
+    db.insert_schedule("程序设计", 3, "08:00", "09:40")
+    db.insert_schedule("微积分A1", 3, "09:55", "12:30")
+    h = _build_week_grid_html(db.fetch_schedule())
+    cells = {}
+    for col, row, span, extra in re.findall(
+        r'style="grid-column:(\d+);grid-row:(\d+) / span (\d+);([^"]*)"', h
+    ):
+        for r in range(int(row), int(row) + int(span)):
+            cells.setdefault((int(col), r), []).append(extra)
+    shared = [v for v in cells.values() if len(v) > 1]
+    assert shared, "预期这两门课在 30 分钟粒度下共格"
+    for group in shared:
+        assert all("width:calc(" in s and "margin-left:calc(" in s for s in group)
+        offsets = {s.split("margin-left:calc(")[1] for s in group}
+        assert len(offsets) == len(group), "同格块必须有不同横向偏移"
+
+
+def test_week_grid_quiet_hours_are_collapsed(testdb):
+    """整小时无课的行应压矮，避免 12:30-18:30 出现大片空白。"""
+    from pages.schedule import _build_week_grid_html
+
+    db.insert_schedule("早八", 1, "08:00", "09:00")
+    h = _build_week_grid_html(db.fetch_schedule())
+    assert "cm-wg-quiet" in h
+
+
+def test_week_grid_tooltip_contains_location_and_note(testdb):
+    """完整详情放悬浮提示，块内只留名称与时间，避免文字拥挤。"""
+    from pages.schedule import _build_week_grid_html
+
+    db.insert_schedule(
+        "测试课", 2, "10:00", "11:00",
+        kind="course", location="教三-201", note="带教材",
+    )
+    h = _build_week_grid_html(db.fetch_schedule())
+    assert "教三-201" in h
+    assert "带教材" in h
+    assert "课程" in h                      # tooltip 里的类型
+    assert "10:00–11:00" in h              # 块内的真实时间
+
+
+def test_week_grid_tooltip_escapes_html(testdb):
+    """悬浮属性也必须转义，防止名称/地点注入 HTML。"""
+    from pages.schedule import _build_week_grid_html
+
+    db.insert_schedule(
+        "<script>x</script>", 2, "10:00", "11:00", location='"><b>bad</b>'
+    )
+    h = _build_week_grid_html(db.fetch_schedule())
+    assert "<script>" not in h
+    assert "<b>bad</b>" not in h
+    assert "&lt;script&gt;" in h
+
+
+def test_week_grid_has_scroll_wrapper(testdb):
+    """窄屏通过横向滚动容纳 7 列，不把列压到文字溢出。"""
+    from pages.schedule import _build_week_grid_html
+
+    db.insert_schedule("早八", 1, "08:00", "09:00")
+    h = _build_week_grid_html(db.fetch_schedule())
+    assert h.startswith('<div class="cm-wg-scroll"><div class="cm-week-grid">')
+    assert h.endswith("</div></div>")

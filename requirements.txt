@@ -3,6 +3,8 @@
 
 # 网页首页依赖（Web 界面统一使用 Streamlit）
 streamlit>=1.37,<2
+# 趋势图需要标准时序 DataFrame；Streamlit 已依赖 pandas，此处显式声明
+pandas>=2.0
 
 # 测试框架
 pytest>=8,<10

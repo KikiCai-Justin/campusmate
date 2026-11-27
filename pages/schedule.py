@@ -187,12 +187,44 @@ def _time_to_minutes(hhmm: str) -> int:
     return hour * 60 + minute
 
 
+def _assign_lanes(blocks: list[dict]) -> dict[int, tuple[int, int]]:
+    """同列且格区间相交的块归为一组，返回 id(block) -> (组内数量, 组内序号)。
+
+    30 分钟粒度下，08:00-09:40 与 09:55-12:30 会共用「09:30」格。
+    若不做处理，CSS Grid 里后渲染的块会盖住前面的。这里把同组块并排显示。
+    """
+    lanes: dict[int, tuple[int, int]] = {}
+    by_col: dict[int, list[dict]] = {}
+    for block in blocks:
+        by_col.setdefault(block["col"], []).append(block)
+
+    def settle(cluster: list[dict]) -> None:
+        for index, item in enumerate(cluster):
+            lanes[id(item)] = (len(cluster), index)
+
+    for group in by_col.values():
+        group.sort(key=lambda b: (b["row_start"], b["row_end"]))
+        cluster: list[dict] = []
+        cluster_end = -1
+        for block in group:
+            if cluster and block["row_start"] < cluster_end:
+                cluster.append(block)
+                cluster_end = max(cluster_end, block["row_end"])
+            else:
+                settle(cluster)
+                cluster = [block]
+                cluster_end = block["row_end"]
+        settle(cluster)
+    return lanes
+
+
 def _build_week_grid_html(rows: list[dict]) -> str:
     """把真实日程拼成「星期 × 时间」课程表 HTML。
 
     时间轴以 30 分钟为一格，范围按真实数据动态展开，但至少覆盖 08:00-18:00。
-    课程块按真实起止时间落位并跨格，块内标注的时间始终与数据库一致。
-    所有来自数据库的文本都会 html.escape()，防止注入。
+    - 同格冲突的块并排显示，避免遮挡；整小时无课的行压矮，减少无意义留白。
+    - 块内只放名称与时间；地点、备注、类型放 title 悬浮展示，避免文字拥挤。
+    - 所有来自数据库的文本都会 html.escape()，防止注入。
     """
     if not rows:
         return ""
@@ -210,40 +242,76 @@ def _build_week_grid_html(rows: list[dict]) -> str:
     if max_slot <= min_slot:
         max_slot = min_slot + 2
 
-    parts = ['<div class="cm-week-grid">']
-    parts.append('<div class="cm-wg-head">时间</div>')
-    for weekday in range(1, 8):
-        parts.append(f'<div class="cm-wg-head">{WEEKDAY_CN[weekday]}</div>')
-
-    for slot in range(min_slot, max_slot):
-        minute = slot * _SLOT_MINUTES
-        if minute % 60 == 0:
-            parts.append(
-                f'<div class="cm-wg-time" style="grid-row: span 2">{minute // 60:02d}:00</div>'
-            )
-        # 半点行的第 1 列已被整点时间标签跨行占据，只需补 7 个星期格
-        for _ in range(7):
-            parts.append('<div class="cm-wg-cell"></div>')
-
+    blocks = []
     for row in sorted(rows, key=lambda x: (x["weekday"], x["start_time"])):
         start = _time_to_minutes(row["start_time"])
         end = _time_to_minutes(row["end_time"])
         row_start = 2 + (start // _SLOT_MINUTES - min_slot)
         row_span = max(1, math.ceil((end - start) / _SLOT_MINUTES))
+        blocks.append({
+            "row": row,
+            "col": row["weekday"] + 1,
+            "row_start": row_start,
+            "row_span": row_span,
+            "row_end": row_start + row_span,
+        })
+
+    lanes = _assign_lanes(blocks)
+    covered = set()
+    for block in blocks:
+        for offset in range(block["row_span"]):
+            covered.add(min_slot + (block["row_start"] - 2) + offset)
+
+    parts = ['<div class="cm-wg-scroll"><div class="cm-week-grid">']
+    parts.append('<div class="cm-wg-head">时间</div>')
+    for weekday in range(1, 8):
+        parts.append(f'<div class="cm-wg-head">{WEEKDAY_CN[weekday]}</div>')
+
+    for slot in range(min_slot, max_slot):
+        hour_slot = (slot // 2) * 2
+        quiet = (hour_slot not in covered) and ((hour_slot + 1) not in covered)
+        quiet_cls = " cm-wg-quiet" if quiet else ""
+        minute = slot * _SLOT_MINUTES
+        if minute % 60 == 0:
+            parts.append(
+                f'<div class="cm-wg-time{quiet_cls}" style="grid-row: span 2">'
+                f'{minute // 60:02d}:00</div>'
+            )
+        # 半点行的第 1 列已被整点时间标签跨行占据，只需补 7 个星期格
+        for _ in range(7):
+            parts.append(f'<div class="cm-wg-cell{quiet_cls}"></div>')
+
+    for block in blocks:
+        row = block["row"]
         kind = row["kind"] if row["kind"] in ("course", "event") else "event"
         name = html.escape(row["name"])
         meta = f"{html.escape(row['start_time'])}–{html.escape(row['end_time'])}"
+
+        detail = [row["name"], f"{row['start_time']}-{row['end_time']}"]
         if row.get("location"):
-            meta += f" · {html.escape(row['location'])}"
+            detail.append(str(row["location"]))
+        if row.get("note"):
+            detail.append(str(row["note"]))
+        detail.append(_kind_label(kind))
+        tooltip = html.escape("｜".join(detail), quote=True)
+
+        size, index = lanes.get(id(block), (1, 0))
+        extra = ""
+        if size > 1:
+            width = 100.0 / size
+            extra = (
+                f"width:calc({width:.2f}% - 3px);"
+                f"margin-left:calc({width * index:.2f}% + 1px);"
+            )
         parts.append(
-            f'<div class="cm-wg-item {kind}" '
-            f'style="grid-column:{row["weekday"] + 1};'
-            f'grid-row:{row_start} / span {row_span}">'
+            f'<div class="cm-wg-item {kind}" title="{tooltip}" '
+            f'style="grid-column:{block["col"]};'
+            f'grid-row:{block["row_start"]} / span {block["row_span"]};{extra}">'
             f'<span class="cm-wg-name">{name}</span>'
             f'<span class="cm-wg-meta">{meta}</span></div>'
         )
 
-    parts.append("</div>")
+    parts.append("</div></div>")
     return "".join(parts)
 
 

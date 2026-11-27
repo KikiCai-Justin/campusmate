@@ -99,6 +99,26 @@ def daily_study_minutes(days: int = 7, today: date | None = None) -> list[dict]:
     return result
 
 
+def weekly_study_minutes(today: date | None = None) -> dict:
+    """本周（周一至周日）学习时长汇总，数据来自 study_sessions 真实记录。
+
+    与「近 7 天」口径不同：本函数按自然周统计，供首页「本周学习时间」使用。
+    没有记录时返回 minutes=0 / days_active=0，由页面显示空状态，绝不编造。
+    """
+    t = today or date.today()
+    start = week_start(t)
+    end = start + timedelta(days=6)
+    rows = db.fetch_study_sessions(
+        date_from=start.isoformat(), date_to=end.isoformat()
+    )
+    return {
+        "week_start": start.isoformat(),
+        "week_end": end.isoformat(),
+        "minutes": sum(r["minutes"] for r in rows),
+        "days_active": len({r["studied_at"] for r in rows}),
+    }
+
+
 def unfinished_tasks(today: date | None = None) -> dict:
     """未完成任务，区分逾期与今天到期。全部来自 tasks 表真实数据。"""
     t = today or date.today()

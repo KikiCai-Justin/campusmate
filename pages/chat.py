@@ -66,18 +66,41 @@ def _render_history() -> None:
                 st.markdown(msg["content"])
 
 
+def _history_for_llm() -> list[dict]:
+    """把数据库历史转成模型上下文。
+
+    - `task_draft` 在库里存的是 JSON，直接回传会污染上下文，转成可读中文说明。
+    - 不按内容去重：用户重复发送相同文案时，旧消息必须保留，否则多轮上下文会丢失。
+    """
+    history = []
+    for msg in db.fetch_chat_messages():
+        if msg["role"] not in ("user", "assistant"):
+            continue
+        content = msg["content"]
+        if msg["kind"] == "task_draft":
+            draft = json_to_draft(content)
+            if draft:
+                priority = PRIORITY_LABEL.get(
+                    draft.get("priority", ""), draft.get("priority", "")
+                )
+                content = (
+                    "已从用户描述中识别出任务草稿（仅展示，未写入任务表）："
+                    f"标题「{draft.get('title', '')}」，"
+                    f"截止「{draft.get('deadline') or '未指定'}」，"
+                    f"优先级「{priority}」。"
+                )
+        history.append({"role": msg["role"], "content": content})
+    return history
+
+
 def _handle_user_input(user_text: str) -> None:
     """处理一条用户输入：保存 → 调模型 → 处理工具调用/文本/错误 → 保存回复。"""
     llm = _llm_instance()
 
-    # 1. 保存用户消息
+    # 1. 先取插入前的历史，再保存本轮用户消息并追加到末尾。
+    #    不再用 m["content"] != user_text 排除，避免重复文案误删历史消息。
+    history = _history_for_llm()
     db.insert_chat_message("user", user_text)
-    # 组装历史（不含刚存的用户消息，它在 messages 里单独传）
-    history = [
-        {"role": m["role"], "content": m["content"]}
-        for m in db.fetch_chat_messages()
-        if m["role"] in ("user", "assistant") and m["content"] != user_text
-    ]
     history.append({"role": "user", "content": user_text})
 
     # 2. 调用模型（统一捕获异常，界面不崩）

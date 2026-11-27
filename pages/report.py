@@ -9,6 +9,7 @@ from __future__ import annotations
 import html
 from datetime import date
 
+import pandas as pd
 import streamlit as st
 
 from agent.llm import build_llm
@@ -107,9 +108,26 @@ def _render_unfinished(snapshot: dict) -> None:
             st.write(f"- {html.escape(r['title'])}")
 
 
+def _study_frame(snapshot: dict) -> pd.DataFrame:
+    """近 7 天学习时长的标准时序数据（含 0 值日），供图表与测试共用。"""
+    study = snapshot["study_daily"]
+    return pd.DataFrame({
+        "日期": [d["label"] for d in study],
+        "学习分钟": [d["minutes"] for d in study],
+    })
+
+
+def _completion_frame(snapshot: dict) -> pd.DataFrame:
+    """近 7 天完成任务数的标准时序数据（含 0 值日）。"""
+    finish = snapshot["completion_trend"]
+    return pd.DataFrame({
+        "日期": [d["label"] for d in finish],
+        "完成任务数": [d["completed"] for d in finish],
+    })
+
+
 def _render_charts(snapshot: dict) -> None:
     st.subheader("学习趋势（近 7 天）")
-    study = snapshot["study_daily"]
     finish = snapshot["completion_trend"]
     if snapshot["study_total_minutes"] == 0 and not any(d["completed"] for d in finish):
         st.info("暂时没有学习时长和完成记录，录入学习时长或完成任务后，这里会显示真实趋势图。")
@@ -118,13 +136,13 @@ def _render_charts(snapshot: dict) -> None:
     with c1:
         st.markdown("**每日学习时长（分钟）**")
         if snapshot["study_total_minutes"] > 0:
-            st.bar_chart({d["label"]: d["minutes"] for d in study})
+            st.bar_chart(_study_frame(snapshot), x="日期", y="学习分钟", y_label="分钟")
         else:
             st.caption("暂无学习时长记录")
     with c2:
         st.markdown("**每日完成任务数**")
         if any(d["completed"] for d in finish):
-            st.bar_chart({d["label"]: d["completed"] for d in finish})
+            st.bar_chart(_completion_frame(snapshot), x="日期", y="完成任务数", y_label="个")
         else:
             st.caption("近 7 天暂无完成任务")
     st.caption("图表数据来自本地 SQLite 的 study_sessions 与 tasks 表，未使用示例数据。")
