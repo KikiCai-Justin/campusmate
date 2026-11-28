@@ -191,3 +191,40 @@ def test_login_source_has_no_widget_state_error(fake_cloud):
     # 成功后进入登录态，表单不再渲染，且无 widget 状态错误
     with pytest.raises(KeyError):
         at.get_by_key("auth_reg_pw")
+
+
+def test_register_existing_username_matching_password_signs_in(fake_cloud):
+    """双击注册按钮的重复提交：密码对得上就直接登录，不再误报「已被注册」。"""
+    fake_cloud["records"][ca.user_key("alice")] = {
+        "username": "alice",
+        "key": ca.user_key("alice"),
+        "auth": ca.hash_password("password123", iterations=1000),
+        "data": {"app": "CampusMate", "tables": {}},
+    }
+    at = _run()
+    at.get_by_key("auth_reg_user").set_value("alice")
+    at.get_by_key("auth_reg_pw").set_value("password123")
+    at.get_by_key("auth_reg_confirm").set_value("password123")
+    at = _submit(at, "注册账号")
+    assert not at.exception, [str(e.value) for e in at.exception]
+    assert not at.error
+    assert fake_cloud["user"]["username"] == "alice"
+    assert at.session_state["_gate_result"] is True
+    assert len(fake_cloud["records"]) == 1
+
+
+def test_register_existing_username_wrong_password_is_rejected(fake_cloud):
+    """别人占了用户名、密码不同：仍然如实拒绝，不能把别人的账号登进来。"""
+    fake_cloud["records"][ca.user_key("alice")] = {
+        "username": "alice",
+        "auth": ca.hash_password("anotherpass123", iterations=1000),
+        "data": {"app": "CampusMate", "tables": {}},
+    }
+    at = _run()
+    at.get_by_key("auth_reg_user").set_value("alice")
+    at.get_by_key("auth_reg_pw").set_value("password123")
+    at.get_by_key("auth_reg_confirm").set_value("password123")
+    at = _submit(at, "注册账号")
+    assert not at.exception, [str(e.value) for e in at.exception]
+    assert any("已被注册" in e.value for e in at.error)
+    assert fake_cloud.get("user") is None

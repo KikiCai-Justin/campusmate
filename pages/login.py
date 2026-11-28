@@ -48,6 +48,38 @@ def _enter_session(record: dict) -> None:
     ca.set_current_user({"key": key, "username": record["username"]})
 
 
+def _finish_signin(record: dict, sha: str, message: str) -> None:
+    """载入账号数据、建立基准、写入登录态并跳转。"""
+    try:
+        _enter_session(record)
+    except (cs.SyncError, ValueError) as exc:
+        notify_error("登录", "云端数据加载失败：" + str(exc))
+        return
+    cs.set_baseline(cs.compute_db_digest(), sha)
+    st.session_state[RESET_FLAG] = True
+    notify_success("登录", message)
+    st.rerun()
+
+
+def _register_hits_existing(normalized: str, password: str) -> None:
+    """注册撞到已存在账号：密码对得上就直接登录，避免重复提交被误报成失败。
+
+    浏览器双击提交、或刷新后重试时都会走到这里。真实的重名（别人占了用户名、
+    密码不同）仍然如实提示，不会把别人的账号登进来。
+    """
+    key = ca.user_key(normalized)
+    try:
+        existing, sha = gs.fetch_user_record(key)
+    except (gs.NotFound, gs.StoreError):
+        notify_error("注册", "该用户名已被注册，请换一个")
+        return
+    if not ca.verify_password(password, existing.get("auth") or {}):
+        notify_error("注册", "该用户名已被注册，请换一个")
+        return
+    username = str(existing.get("username") or normalized)
+    _finish_signin(existing, sha, f"账号已存在，已直接登录（{username}）")
+
+
 def _render_register() -> None:
     with st.form("cloud_register", clear_on_submit=False):
         username = st.text_input("用户名", key="auth_reg_user", max_chars=ca.USERNAME_MAX_LENGTH)
@@ -73,7 +105,8 @@ def _render_register() -> None:
     try:
         sha = gs.create_user_record(key, record)
     except gs.Conflict:
-        notify_error("注册", "该用户名已被注册，请换一个")
+        # 可能是双击导致的重复提交：密码对得上就当成登录，不误报失败。
+        _register_hits_existing(normalized, password)
         return
     except gs.StoreError as exc:
         notify_error("注册", str(exc))
@@ -111,15 +144,7 @@ def _render_login() -> None:
     if not ca.verify_password(password, record.get("auth") or {}):
         notify_error("登录", "用户名或密码错误")
         return
-    try:
-        _enter_session(record)
-    except (cs.SyncError, ValueError) as exc:
-        notify_error("登录", "云端数据校验失败：" + str(exc))
-        return
-    cs.set_baseline(cs.compute_db_digest(), sha)
-    st.session_state[RESET_FLAG] = True
-    notify_success("登录", f"欢迎回来，{normalized}")
-    st.rerun()
+    _finish_signin(record, sha, f"欢迎回来，{normalized}")
 
 
 def _render_first_login_guide() -> None:
