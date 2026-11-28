@@ -43,8 +43,15 @@
 
 ## 四、把令牌填到 Streamlit Cloud
 
-1. 打开你部署好的 CampusMate 网页 → 右上角 **`···`** → **Settings** → **Secrets**。
-2. 粘贴下面这段（把令牌和仓库地址换成你自己的）：
+> **先看这一条，很多人卡在这里**：Secrets **不在**应用运行页面的 `···` 菜单里。
+> 那个菜单永远只有 Rerun / Clear cache / Print / Record screen 四项——它是给访客用的，
+> 不是管理入口。真正填 Secrets 的地方在你的**部署后台**，路径见下面第 1 步。
+
+1. 打开 **<https://share.streamlit.io>** ，点 **Continue with GitHub**，用你推送代码的那个 GitHub 账号登录。
+2. 登录后会进入 **Workspace**（应用列表），找到 CampusMate 那一张应用卡片。
+3. 点卡片右上角的 **`⋮`**（三个竖点）→ **Settings**。
+4. 在弹出的窗口顶部选 **Secrets** 标签页。
+5. 把下面这段粘进去（`token` 和仓库名换成你自己的）：
 
 ```toml
 CAMPUSMATE_GITHUB_TOKEN = "github_pat_你刚复制的令牌"
@@ -52,8 +59,12 @@ CAMPUSMATE_DATA_REPO = "你的用户名/campusmate-data"
 CAMPUSMATE_DATA_BRANCH = "main"
 ```
 
-3. 点 **Save**。应用会自动重启。
-4. 刷新网页，这时应该看到「登录 CampusMate」页面，说明配置成功了。
+6. 点 **Save**。应用会自动重启。
+7. 刷新应用网页，这时应该看到「登录 CampusMate」页面，说明配置成功了。
+
+> **备选路径**：如果你已经在 share.streamlit.io 登录了，直接打开应用页面，右上角 `···`
+> 里会多出 **Settings** 一项，点它也能进到同一个设置窗口。看不到 Settings 就是这个原因——
+> 浏览器当前没有登录成 App 的所有者。
 
 > 本地运行不需要任何配置：没有这些 secret 时，本地网页跟以前完全一样，直接就能用。
 
@@ -81,6 +92,12 @@ CAMPUSMATE_DATA_BRANCH = "main"
 ---
 
 ## 七、常见问题
+
+**Q：应用页面的 `···` 菜单里没有 Settings，找不到 Secrets 在哪？**
+A：Secrets 只在部署后台里，不在应用页面。打开 <https://share.streamlit.io> 用 GitHub 登录 → Workspace → 找到应用卡片 → 卡片右上角 `⋮` → Settings → Secrets。应用页面的 `···` 只有访客菜单（Rerun / Clear cache / Print / Record screen）。
+
+**Q：登录 share.streamlit.io 后 Workspace 里看不到我的应用？**
+A：说明当前登录的 GitHub 账号不是当初部署应用的那个。点右上角头像退出，换用部署时那个账号登录。如果你当初就是用 `KikiCai-Justin` 这个账号部署的，就必须用它登录。
 
 **Q：提示「其他设备已更新云端数据，本次修改未保存」怎么办？**
 A：说明你在另一台设备改过数据，当前页面版本旧了。刷新页面重新登录即可，不会丢任何一边的数据。
