@@ -222,10 +222,36 @@ def fetch_user_record(key: str) -> tuple[dict, str]:
     return record, raw["sha"]
 
 
+def _is_duplicate_write(exc: BaseException) -> bool:
+    """判断异常是否表示「文件已存在」：GitHub 对无 sha 的覆盖写入回 422。"""
+    text = str(exc).lower()
+    if "already exists" in text:
+        return True
+    return "sha" in text and "supplied" in text
+
+
 def create_user_record(key: str, record: dict) -> str:
-    """新建用户记录；重名时抛 Conflict。"""
+    """新建用户记录；重名时抛 Conflict。
+
+    GitHub 的 Contents API 不认 If-None-Match，对已存在的文件不带 sha 写入会返回
+    422（'"sha" wasn't supplied'）。所以重名必须靠先读一次判断，422 只作并发兜底。
+    """
+    path = f"users/{key}.json"
+    try:
+        get_file(path)
+    except NotFound:
+        pass
+    else:
+        raise Conflict("该用户名已被注册")
     payload = json.dumps(record, ensure_ascii=False, sort_keys=True).encode("utf-8")
-    result = put_file(f"users/{key}.json", payload, f"CampusMate 注册用户 {key}", only_if_absent=True)
+    try:
+        result = put_file(path, payload, f"CampusMate 注册用户 {key}", only_if_absent=True)
+    except Conflict:
+        raise
+    except StoreError as exc:
+        if _is_duplicate_write(exc):
+            raise Conflict("该用户名已被注册") from exc
+        raise
     return result["sha"]
 
 

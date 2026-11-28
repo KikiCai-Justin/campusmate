@@ -178,10 +178,21 @@ def test_put_file_with_sha_sends_optimistic_lock(recorded):
     assert body["sha"] == "oldsha"
 
 
-def test_create_user_record_uses_if_none_match(recorded):
+def test_create_user_record_sends_if_none_match_after_absent_check(monkeypatch, fake_secrets):
+    """确认文件不存在后再写，写入仍带 If-None-Match 作为并发保护。"""
+    put_headers = []
+
+    def fake_urlopen(req, timeout=None):
+        if req.get_method() == "GET":
+            raise urllib.error.HTTPError(
+                req.full_url, 404, "nf", {}, io.BytesIO(b'{"message":"Not Found"}')
+            )
+        put_headers.append({key.lower(): value for key, value in req.header_items()})
+        return FakeResponse({"content": {"sha": "newsha"}, "sha": "newsha"})
+
+    monkeypatch.setattr(gs.urllib.request, "urlopen", fake_urlopen)
     gs.create_user_record("key123", {"username": "alice"})
-    req = recorded[0]["req"]
-    assert req.get_header("If-none-match") == "*"
+    assert put_headers[0].get("if-none-match") == "*"
 
 
 def test_update_user_record_returns_new_sha(recorded):
@@ -335,3 +346,74 @@ def test_put_404_repository_missing_keeps_reason(monkeypatch, fake_secrets):
     monkeypatch.setattr(gs.urllib.request, "urlopen", fake_urlopen)
     with pytest.raises(gs.StoreError, match="Repository not found"):
         gs.put_file("users/abc.json", b"{}", "msg")
+
+
+def test_create_user_record_rejects_duplicate_before_writing(monkeypatch, fake_secrets):
+    """文件已存在时直接报「已被注册」，不发多余的 PUT。"""
+    methods = []
+
+    def fake_urlopen(req, timeout=None):
+        methods.append(req.get_method())
+        return FakeResponse(
+            {"content": base64.b64encode(b'{"username":"alice"}').decode("ascii"),
+             "encoding": "base64", "sha": "existingsha"}
+        )
+
+    monkeypatch.setattr(gs.urllib.request, "urlopen", fake_urlopen)
+    with pytest.raises(gs.Conflict, match="已被注册"):
+        gs.create_user_record("abc123", {"username": "alice"})
+    assert methods == ["GET"]
+
+
+def test_create_user_record_creates_when_absent(monkeypatch, fake_secrets):
+    methods = []
+
+    def fake_urlopen(req, timeout=None):
+        methods.append(req.get_method())
+        if req.get_method() == "GET":
+            raise urllib.error.HTTPError(
+                req.full_url, 404, "nf", {}, io.BytesIO(b'{"message":"Not Found"}')
+            )
+        return FakeResponse({"content": {"sha": "newsha"}, "sha": "newsha"})
+
+    monkeypatch.setattr(gs.urllib.request, "urlopen", fake_urlopen)
+    assert gs.create_user_record("abc123", {"username": "alice"}) == "newsha"
+    assert methods == ["GET", "PUT"]
+
+
+def test_create_user_record_turns_sha_422_into_conflict(monkeypatch, fake_secrets):
+    """并发下两人同时注册同名账号，GitHub 的 sha 类 422 要翻译成「已被注册」。"""
+
+    def fake_urlopen(req, timeout=None):
+        if req.get_method() == "GET":
+            raise urllib.error.HTTPError(
+                req.full_url, 404, "nf", {}, io.BytesIO(b'{"message":"Not Found"}')
+            )
+        raise urllib.error.HTTPError(
+            req.full_url,
+            422,
+            "bad",
+            {},
+            io.BytesIO(
+                json.dumps({"message": 'Invalid request.\n\n"sha" wasn\'t supplied.'}).encode("utf-8")
+            ),
+        )
+
+    monkeypatch.setattr(gs.urllib.request, "urlopen", fake_urlopen)
+    with pytest.raises(gs.Conflict, match="已被注册"):
+        gs.create_user_record("abc123", {"username": "alice"})
+
+
+def test_create_user_record_keeps_other_422_as_store_error(monkeypatch, fake_secrets):
+    def fake_urlopen(req, timeout=None):
+        if req.get_method() == "GET":
+            raise urllib.error.HTTPError(
+                req.full_url, 404, "nf", {}, io.BytesIO(b'{"message":"Not Found"}')
+            )
+        _raise_http(422, {"message": "Branch nope not found"}, req)
+
+    monkeypatch.setattr(gs.urllib.request, "urlopen", fake_urlopen)
+    with pytest.raises(gs.StoreError) as excinfo:
+        gs.create_user_record("abc123", {"username": "alice"})
+    assert not isinstance(excinfo.value, gs.Conflict)
+    assert "分支名不存在" in str(excinfo.value)
