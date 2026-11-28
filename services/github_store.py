@@ -34,6 +34,54 @@ class StoreError(Exception):
     """其他 GitHub API 或网络错误（已脱敏）。"""
 
 
+def _read_error_message(exc: urllib.error.HTTPError) -> str:
+    """读取 GitHub 错误响应体里的 message，作为排错依据。"""
+    try:
+        raw = exc.read().decode("utf-8", "replace").strip()
+    except Exception:
+        return ""
+    if not raw:
+        return ""
+    try:
+        parsed = json.loads(raw)
+    except json.JSONDecodeError:
+        return raw[:200]
+    if isinstance(parsed, dict):
+        message = str(parsed.get("message") or "").strip()
+        errors = parsed.get("errors")
+        if isinstance(errors, list) and errors and isinstance(errors[0], dict):
+            extra = errors[0].get("message") or errors[0].get("code")
+            if extra and message:
+                return f"{message}（{extra}）"[:200]
+        if message:
+            return message[:200]
+    return raw[:200]
+
+
+def _explain_http_error(code: int, detail: str) -> str:
+    """把 GitHub 状态码翻译成新手能看懂的中文排错建议。"""
+    base = f"GitHub API 返回 {code}"
+    if detail:
+        base += f"：{detail}"
+    low = detail.lower()
+    if code == 422 and "branch" in low:
+        base += (
+            "｜原因：分支名不存在。去你的私有仓库首页看默认分支是 main 还是 master，"
+            "把 Secrets 里 CAMPUSMATE_DATA_BRANCH 改成那个名字；"
+            "或直接删掉这一行，程序默认用 main。"
+        )
+    elif code == 422:
+        base += (
+            "｜GitHub 拒绝了这个写入请求。常见原因是分支名不对或文件状态冲突，"
+            "请核对 Secrets 里的 CAMPUSMATE_DATA_REPO 与 CAMPUSMATE_DATA_BRANCH。"
+        )
+    elif code == 403:
+        base += "｜原因：令牌权限不足。请确认令牌对该私有仓库有 Contents 的 Read and write 权限。"
+    elif code == 401:
+        base += "｜原因：令牌无效或已过期，请重新生成并更新 Secrets。"
+    return base
+
+
 def _config() -> tuple[str, str, str]:
     """读取令牌与仓库配置；缺配置时抛出中文提示。"""
     try:
@@ -95,11 +143,12 @@ def _request(
             payload = json.loads(raw) if raw else {}
             return payload, dict(resp.headers)
     except urllib.error.HTTPError as exc:
-        if exc.code == 404:
+        detail = _read_error_message(exc)
+        if exc.code == 404 and "repository" not in detail.lower():
             raise NotFound("云端还没有这个文件") from exc
         if exc.code in (409, 412):
             raise Conflict("云端数据已被其他设备更新") from exc
-        raise StoreError(f"GitHub API 返回 {exc.code}：{sanitize_error(exc)}") from exc
+        raise StoreError(_explain_http_error(exc.code, detail)) from exc
     except (urllib.error.URLError, TimeoutError, OSError) as exc:
         raise StoreError("连接 GitHub 失败：" + sanitize_error(exc)) from exc
     except (UnicodeDecodeError, json.JSONDecodeError) as exc:
@@ -150,7 +199,13 @@ def put_file(
     if sha:
         body["sha"] = sha
     headers = {"If-None-Match": "*"} if only_if_absent else None
-    payload, _ = _request("PUT", _contents_path(repo, branch, file_path), body, headers)
+    try:
+        payload, _ = _request("PUT", _contents_path(repo, branch, file_path), body, headers)
+    except NotFound as exc:
+        raise StoreError(
+            f"写入失败：仓库 {repo} 或分支 {branch} 不存在。"
+            "请核对 Secrets 里的 CAMPUSMATE_DATA_REPO（用户名/仓库名）与 CAMPUSMATE_DATA_BRANCH。"
+        ) from exc
     new_sha = str((payload.get("content") or {}).get("sha") or "")
     return {"sha": new_sha, "content": payload}
 

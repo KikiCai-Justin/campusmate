@@ -244,3 +244,94 @@ def test_rejects_unsafe_path(fake_secrets):
 def test_put_file_rejects_oversized_content(fake_secrets):
     with pytest.raises(gs.StoreError, match="超过 5 MB"):
         gs.put_file("users/abc.json", b"x" * (5 * 1024 * 1024 + 1), "big")
+
+
+def _raise_http(code: int, body: dict | str | None, req):
+    raw = body if isinstance(body, str) else json.dumps(body or {})
+    raise urllib.error.HTTPError(
+        req.full_url, code, "error", {}, io.BytesIO(raw.encode("utf-8"))
+    )
+
+
+def test_422_branch_missing_gives_actionable_hint(monkeypatch, fake_secrets):
+    """422 且原因是不存在的分支时，提示要告诉用户去改分支名。"""
+
+    def fake_urlopen(req, timeout=None):
+        _raise_http(422, {"message": "Branch main not found"}, req)
+
+    monkeypatch.setattr(gs.urllib.request, "urlopen", fake_urlopen)
+    with pytest.raises(gs.StoreError) as excinfo:
+        gs.put_file("users/abc.json", b"{}", "msg")
+    text = str(excinfo.value)
+    assert "422" in text
+    assert "Branch main not found" in text
+    assert "分支名不存在" in text
+    assert "CAMPUSMATE_DATA_BRANCH" in text
+
+
+def test_422_other_reason_mentions_repo_config(monkeypatch, fake_secrets):
+    def fake_urlopen(req, timeout=None):
+        _raise_http(422, {"message": "Invalid request"}, req)
+
+    monkeypatch.setattr(gs.urllib.request, "urlopen", fake_urlopen)
+    with pytest.raises(gs.StoreError) as excinfo:
+        gs.put_file("users/abc.json", b"{}", "msg")
+    text = str(excinfo.value)
+    assert "Invalid request" in text
+    assert "CAMPUSMATE_DATA_REPO" in text
+
+
+def test_error_message_surfaces_validation_details(monkeypatch, fake_secrets):
+    def fake_urlopen(req, timeout=None):
+        _raise_http(
+            422,
+            {"message": "Validation Failed", "errors": [{"message": "sha does not match"}]},
+            req,
+        )
+
+    monkeypatch.setattr(gs.urllib.request, "urlopen", fake_urlopen)
+    with pytest.raises(gs.StoreError, match="sha does not match"):
+        gs.put_file("users/abc.json", b"{}", "msg")
+
+
+def test_error_message_handles_non_json_body(monkeypatch, fake_secrets):
+    def fake_urlopen(req, timeout=None):
+        _raise_http(500, "upstream exploded", req)
+
+    monkeypatch.setattr(gs.urllib.request, "urlopen", fake_urlopen)
+    with pytest.raises(gs.StoreError, match="upstream exploded"):
+        gs.put_file("users/abc.json", b"{}", "msg")
+
+
+def test_403_hints_token_permission(monkeypatch, fake_secrets):
+    def fake_urlopen(req, timeout=None):
+        _raise_http(403, {"message": "Resource not accessible by personal access token"}, req)
+
+    monkeypatch.setattr(gs.urllib.request, "urlopen", fake_urlopen)
+    with pytest.raises(gs.StoreError) as excinfo:
+        gs.put_file("users/abc.json", b"{}", "msg")
+    assert "权限不足" in str(excinfo.value)
+
+
+def test_put_404_becomes_store_error_with_repo_hint(monkeypatch, fake_secrets):
+    """写文件时 404 说明仓库或分支不存在，不能当作「文件还没创建」静默通过。"""
+
+    def fake_urlopen(req, timeout=None):
+        _raise_http(404, {"message": "Not Found"}, req)
+
+    monkeypatch.setattr(gs.urllib.request, "urlopen", fake_urlopen)
+    with pytest.raises(gs.StoreError) as excinfo:
+        gs.put_file("users/abc.json", b"{}", "msg")
+    text = str(excinfo.value)
+    assert "仓库" in text
+    assert "tester/private-data" in text
+    assert "main" in text
+
+
+def test_put_404_repository_missing_keeps_reason(monkeypatch, fake_secrets):
+    def fake_urlopen(req, timeout=None):
+        _raise_http(404, {"message": "Repository not found"}, req)
+
+    monkeypatch.setattr(gs.urllib.request, "urlopen", fake_urlopen)
+    with pytest.raises(gs.StoreError, match="Repository not found"):
+        gs.put_file("users/abc.json", b"{}", "msg")
