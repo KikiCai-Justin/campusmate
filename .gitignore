@@ -4,7 +4,12 @@ venv/
 
 # 密钥与配置（真实密钥只放本地，绝不入库）
 .env
+.env.*
+!.env.example
 .streamlit/secrets.toml
+*.key
+*.pem
+*credentials*.json
 
 # SQLite 数据库与备份
 *.db
@@ -21,8 +26,9 @@ __pycache__/
 *.db-wal
 *.db-shm
 
-# 数据备份包（含真实任务与对话记录，不提交）
+# 数据备份包与云端数据仓库（含真实任务、对话与密码哈希，不提交）
 campusmate_backup_*.zip
+campusmate-data/
 
 # 本地工作数据与临时文件（不提交到公开仓库）
 .workbuddy/

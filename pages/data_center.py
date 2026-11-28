@@ -11,6 +11,8 @@ import hashlib
 import streamlit as st
 
 from pages.ui import inject_css, notify_error, notify_success
+from services import cloud_auth as ca
+from services import cloud_sync as cs
 from services import data_transfer as dt
 
 TABLE_CN = {
@@ -110,11 +112,22 @@ def data_center_page() -> None:
     st.title("数据管理")
     st.caption("把本地真实数据导出为压缩包，再到云端上传导入。")
 
-    st.info(
-        "云端使用提醒：Streamlit Cloud 的数据库位于临时文件系统，"
-        "重新部署或重启后会清空。导入能让数据在当前会话恢复，但不会永久保存；"
-        "如需云端长期保存，需要接入外部数据库。"
-    )
+    if ca.detect_mode() == "cloud":
+        st.success("云端账号模式：数据会自动保存到你的 GitHub 私有仓库，重新部署后登录即可恢复。")
+        if st.button("立即同步到云端", key="dc_sync_now", use_container_width=True):
+            try:
+                changed = cs.push_now()
+                if changed:
+                    notify_success("同步", "数据已保存到云端")
+                else:
+                    st.info("数据没有变化，无需同步。")
+            except cs.SyncError as exc:
+                notify_error("同步", str(exc))
+    else:
+        st.info(
+            "本地模式：数据保存在本机 SQLite 文件。云端版本请登录账号后使用，"
+            "数据会自动保存到你的 GitHub 私有仓库。"
+        )
     _render_export()
     st.divider()
     _render_import()

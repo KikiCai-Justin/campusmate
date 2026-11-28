@@ -336,16 +336,21 @@ def preview_bundle(raw: bytes) -> dict:
 
 # ============ 导入 ============
 
-def import_bundle(raw: bytes, mode: str = "replace") -> dict:
-    """把数据包写入当前数据库。
+def import_snapshot(snapshot: dict, mode: str = "replace") -> dict:
+    """把已校验的快照 dict 写入当前数据库（云端同步与 zip 导入共用）。
 
     mode='replace'：先清空业务表再按原主键导入，适合云端空库恢复。
     mode='merge'：只补入当前库不存在的记录，已有记录保持不变。
+    调用方负责校验快照内容；本函数只做模式校验与事务写入。
     """
     if mode not in ("replace", "merge"):
         raise ValueError("导入模式必须是 replace 或 merge")
-    snapshot = read_bundle(raw)
+    if not isinstance(snapshot, dict) or not isinstance(snapshot.get("tables"), dict):
+        raise ValueError("快照结构错误")
     tables = snapshot["tables"]
+    error = _validate_snapshot(tables)
+    if error:
+        raise ValueError(error)
 
     with db.connect() as conn:
         if mode == "replace":
@@ -379,8 +384,17 @@ def import_bundle(raw: bytes, mode: str = "replace") -> dict:
 
     return {
         "mode": mode,
-        "exported_at": snapshot["exported_at"],
+        "exported_at": snapshot.get("exported_at", ""),
         "inserted": inserted,
         "skipped": skipped,
         "total_inserted": sum(inserted.values()),
     }
+
+
+def import_bundle(raw: bytes, mode: str = "replace") -> dict:
+    """把 zip 数据包写入当前数据库（薄封装：解析校验后转调 import_snapshot）。
+
+    签名与返回值保持不变，供 data_center.py 和既有测试继续使用。
+    """
+    snapshot = read_bundle(raw)
+    return import_snapshot(snapshot, mode=mode)
