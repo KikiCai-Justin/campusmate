@@ -15,7 +15,7 @@ import hashlib
 import io
 import json
 import zipfile
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 
 from database import db
@@ -40,7 +40,7 @@ TABLE_COLUMNS = {
     ),
     "courses": (
         "course_id", "kind", "name", "weekday", "start_time", "end_time",
-        "location", "note", "week_start",
+        "location", "note", "week_start", "week_parity",
     ),
     "chat_messages": ("id", "role", "content", "kind", "intent", "created_at"),
     "study_sessions": (
@@ -187,10 +187,12 @@ def _validate_row(table: str, row: dict) -> str | None:
             row.get("description"), row.get("status"),
         )
     if table == "courses":
+        # 旧备份包没有 week_parity，按「每周」兼容，保证老数据能导入新库
         return db.validate_schedule(
             row.get("kind"), row.get("name"), row.get("weekday"),
             row.get("start_time"), row.get("end_time"), row.get("location"),
             row.get("note"), row.get("week_start"),
+            row.get("week_parity") or "all",
         )
     if table == "chat_messages":
         if row.get("role") not in ("user", "assistant"):
@@ -239,7 +241,15 @@ def _validate_row(table: str, row: dict) -> str | None:
         key, value = row.get("key"), row.get("value")
         if key not in db.ALLOWED_SETTING_KEYS:
             return "不支持的设置项：" + str(key)
-        if not isinstance(value, str) or not value.isdigit() or int(value) > 100000:
+        if not isinstance(value, str):
+            return "设置值必须是文本"
+        if key == db.SEMESTER_START_KEY:
+            try:
+                parsed = date.fromisoformat(value)
+            except ValueError:
+                return "学期第一周格式应为 YYYY-MM-DD（星期一）"
+            return None if parsed.weekday() == 0 else "学期第一周必须是星期一"
+        if not value.isdigit() or int(value) > 100000:
             return "设置值必须是 0 至 100000 的整数"
         return None
     return "未知数据表：" + table

@@ -20,15 +20,28 @@ import streamlit as st
 from database import db
 from pages.ui import WEEKDAY_CN, inject_css, notify_error as _show_error
 
-_KIND_OPTIONS = ("course", "event")
-_KIND_CN = {"course": "课程", "event": "日程"}
-_KIND_ICON = {"course": "📚", "event": "📌"}
+_KIND_OPTIONS = ("course", "event", "exam")
+_KIND_CN = {"course": "课程", "event": "日程", "exam": "考试"}
+_KIND_ICON = {"course": "📚", "event": "📌", "exam": "📝"}
 _REPEAT_OPTIONS = ("weekly", "once")
 _REPEAT_CN = {"weekly": "每周重复", "once": "仅本周"}
+_PARITY_OPTIONS = ("all", "odd", "even")
+_PARITY_CN = {"all": "每周", "odd": "单周", "even": "双周"}
 
 
 def _kind_label(value: str) -> str:
     return _KIND_CN.get(value, value)
+
+
+def _safe_kind(value) -> str:
+    """未知类型一律按日程渲染，同时保证 CSS 类名始终有对应规则。"""
+    return value if value in _KIND_OPTIONS else "event"
+
+
+def _parity_caption(row: dict) -> str:
+    """列表卡片上的单双周标识；weekly 条目不显示。"""
+    parity = row.get("week_parity") or "all"
+    return f"　|　{_PARITY_CN[parity]}" if parity != "all" else ""
 
 
 def _week_monday(offset: int) -> str:
@@ -93,22 +106,61 @@ def _render_filters() -> tuple[object, str, str]:
             key="sch_filter_weekday",
         )
     with name_col:
-        name_filter = st.text_input("课程 / 日程名称", key="sch_filter_name", placeholder="输入关键字筛选")
+        name_filter = st.text_input("名称关键字", key="sch_filter_name", placeholder="课程 / 日程 / 考试")
     with kind_col:
         kind_filter = st.radio(
             "类型",
-            options=("all", "course", "event"),
-            format_func=lambda k: {"all": "全部", "course": "课程", "event": "日程"}[k],
+            options=("all", *_KIND_OPTIONS),
+            format_func=lambda k: "全部" if k == "all" else _kind_label(k),
             horizontal=True,
             key="sch_filter_kind",
         )
     return weekday, name_filter, kind_filter
 
 
+# ============ 单双周基准 ============
+
+def _render_semester_setting(current_week: str) -> None:
+    """设置学期第一周：单周/双周都从这一周开始数。"""
+    anchor = db.get_semester_start()
+    with st.expander("⚙️ 学期第一周（单双周基准）", expanded=False):
+        st.caption(
+            "选学期第 1 周里的任意一天，程序自动取那一周的星期一作为基准。"
+            "第 1、3、5…周为单周，第 2、4、6…周为双周。"
+            "未设置时，单双周条目暂按每周显示。"
+        )
+        default = date.fromisoformat(anchor) if anchor else date.fromisoformat(current_week)
+        chosen = st.date_input(
+            "学期第一周", value=default, key="sch_semester_start",
+        )
+        save_col, clear_col = st.columns(2)
+        with save_col:
+            if st.button("保存基准", type="primary", key="sch_semester_save"):
+                try:
+                    db.set_semester_start(chosen.isoformat())
+                    st.success(f"学期第一周已设为 {db.get_semester_start()}（周一）")
+                    st.rerun()
+                except ValueError as exc:
+                    _show_error("保存基准", exc)
+        with clear_col:
+            if anchor and st.button("清除基准", key="sch_semester_clear"):
+                db.set_setting(db.SEMESTER_START_KEY, None)
+                st.success("已清除学期基准，单双周条目恢复每周显示")
+                st.rerun()
+        if anchor:
+            parity = db.week_parity_of(current_week, anchor)
+            weeks = (date.fromisoformat(current_week) - date.fromisoformat(anchor)).days // 7 + 1
+            st.caption(
+                f"当前基准：{anchor} 起；本周是第 {weeks} 周（{_PARITY_CN[parity]}）"
+            )
+        else:
+            st.caption("当前尚未设置基准。")
+
+
 # ============ 添加表单 ============
 
 def _render_add_form(current_week: str) -> None:
-    with st.expander("➕ 添加课程 / 日程", expanded=False):
+    with st.expander("➕ 添加课程 / 日程 / 考试", expanded=False):
         with st.form("add_schedule_form", clear_on_submit=True):
             kind = st.selectbox(
                 "类型", options=_KIND_OPTIONS, format_func=_kind_label, index=0,
@@ -129,6 +181,10 @@ def _render_add_form(current_week: str) -> None:
                 "重复方式", options=_REPEAT_OPTIONS, format_func=lambda v: _REPEAT_CN[v],
                 help="每周重复：每周同一时间都出现；仅本周：只出现在当前查看的那一周。",
             )
+            parity = st.selectbox(
+                "周次", options=_PARITY_OPTIONS, format_func=lambda v: _PARITY_CN[v],
+                help="单周/双周以「学期第一周」为基准；该基准可在上方设置。",
+            )
             submitted = st.form_submit_button("保存", type="primary")
         if submitted:
             start = start_time.strftime("%H:%M") if start_time else ""
@@ -138,10 +194,12 @@ def _render_add_form(current_week: str) -> None:
                     name, weekday, start, end, kind,
                     location.strip() or None, note.strip() or None,
                     week_start=current_week if repeat == "once" else None,
+                    week_parity=parity,
                 )
                 scope = _REPEAT_CN[repeat]
+                parity_note = f"（{_PARITY_CN[parity]}）" if parity != "all" else ""
                 st.success(
-                    f"已添加{scope}的{WEEKDAY_CN[weekday]} {start}-{end} "
+                    f"已添加{scope}{parity_note}的{WEEKDAY_CN[weekday]} {start}-{end} "
                     f"{_kind_label(kind)}：{row['name']}"
                 )
                 st.rerun()
@@ -153,7 +211,7 @@ def _render_add_form(current_week: str) -> None:
 
 def _render_schedule_item(row: dict) -> None:
     course_id = row["course_id"]
-    kind = row["kind"]
+    kind = _safe_kind(row["kind"])
     with st.container(border=True):
         st.markdown(
             f'<span class="cm-kind-chip {html.escape(kind)}">'
@@ -165,6 +223,7 @@ def _render_schedule_item(row: dict) -> None:
             f"{WEEKDAY_CN[row['weekday']]}　{row['start_time']} - {row['end_time']}"
             + (f"　|　地点：{html.escape(row['location'])}" if row.get("location") else "")
             + (f"　|　{_REPEAT_CN['once']}" if row.get("week_start") else "")
+            + _parity_caption(row)
         )
         if row.get("note"):
             st.caption(f"备注：{html.escape(row['note'])}")
@@ -240,6 +299,14 @@ def _render_schedule_item(row: dict) -> None:
                     index=1 if row.get("week_start") else 0,
                     key=f"sch_repeat_{course_id}",
                 )
+                current_parity = row.get("week_parity") or "all"
+                parity = st.selectbox(
+                    "周次", options=_PARITY_OPTIONS,
+                    format_func=lambda v: _PARITY_CN[v],
+                    index=(_PARITY_OPTIONS.index(current_parity)
+                           if current_parity in _PARITY_OPTIONS else 0),
+                    key=f"sch_parity_{course_id}",
+                )
                 save = st.form_submit_button("保存修改", type="primary")
                 cancel = st.form_submit_button("取消编辑")
             if cancel:
@@ -259,6 +326,7 @@ def _render_schedule_item(row: dict) -> None:
                         "location": new_location.strip() or None,
                         "note": new_note.strip() or None,
                         "week_start": new_week_start,
+                        "week_parity": parity,
                     })
                     st.session_state[f"sch_editing_{course_id}"] = False
                     st.success("修改已保存")
@@ -317,6 +385,9 @@ def _block_tooltip(row: dict) -> str:
     if row.get("note"):
         detail.append(str(row["note"]))
     detail.append(_kind_label(row["kind"]))
+    parity = row.get("week_parity") or "all"
+    if parity != "all":
+        detail.append(_PARITY_CN[parity])
     return html.escape("｜".join(detail), quote=True)
 
 
@@ -399,7 +470,7 @@ def _build_week_grid_html(rows: list[dict]) -> str:
 
     for block in blocks:
         row = block["row"]
-        kind = row["kind"] if row["kind"] in ("course", "event") else "event"
+        kind = _safe_kind(row["kind"])
         name = html.escape(row["name"])
         meta = f"{html.escape(row['start_time'])}–{html.escape(row['end_time'])}"
         location = html.escape(str(row.get("location") or ""))
@@ -432,7 +503,7 @@ def _build_daily_list_html(rows: list[dict]) -> str:
             f'<div class="cm-day"><div class="cm-day-title">{WEEKDAY_CN[weekday]}</div>'
         )
         for row in by_weekday[weekday]:
-            kind = row["kind"] if row["kind"] in ("course", "event") else "event"
+            kind = _safe_kind(row["kind"])
             location = html.escape(str(row.get("location") or ""))
             location_html = f' · 📍 {location}' if location else ""
             parts.append(
@@ -451,7 +522,7 @@ def _render_week_grid(rows: list[dict], label: str) -> None:
     """渲染周课程表 + 窄屏每日列表（由 CSS 决定显示哪一个）。"""
     st.markdown(f"#### {label}课程表")
     st.caption(
-        "30 分钟刻度：📚 蓝底为课程，📌 橙底为日程。"
+        "30 分钟刻度：📚 蓝底课程 / 📌 橙底日程 / 📝 玫红考试。"
         "点击卡片可跳转编辑；窄屏自动改为按天列表。"
     )
     st.markdown(_build_week_grid_html(rows), unsafe_allow_html=True)
@@ -482,20 +553,23 @@ def schedule_page() -> None:
 
     st.title("日程管理")
     st.caption(
-        "在这里管理每周固定或指定周的课程与日程，所有改动真实保存到 SQLite。"
+        "在这里管理每周固定或指定周的课程、日程与考试，所有改动真实保存到 SQLite。"
         "数据会同步用于 AI 助手的日程查询与空闲时间计算。"
     )
 
     offset = _render_week_nav()
     current_week = _week_monday(offset)
+    _render_semester_setting(current_week)
     _render_add_form(current_week)
     st.divider()
 
     all_rows = db.fetch_schedule(week_start=current_week)
     course_count = sum(1 for r in all_rows if r["kind"] == "course")
     event_count = sum(1 for r in all_rows if r["kind"] == "event")
+    exam_count = sum(1 for r in all_rows if r["kind"] == "exam")
     st.subheader(
-        f"{_week_label(offset)}（{len(all_rows)} 条：课程 {course_count} · 日程 {event_count}）"
+        f"{_week_label(offset)}（{len(all_rows)} 条：课程 {course_count} · "
+        f"日程 {event_count} · 考试 {exam_count}）"
     )
 
     if not all_rows:

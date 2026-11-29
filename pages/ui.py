@@ -44,6 +44,9 @@ _CSS = """
     --cm-soon: #92400E;     --cm-soon-bg: #FEF3C7;     --cm-soon-border: #FCD34D;
     --cm-event: #EA580C;    --cm-event-bg: #FFF4E6;    --cm-event-border: #FED7AA;
     --cm-event-deep: #7C2D12;
+    /* 考试：玫红，区别于课程的靛紫与日程的橙色 */
+    --cm-exam: #BE185D;     --cm-exam-bg: #FDF2F8;     --cm-exam-border: #FBCFE8;
+    --cm-exam-deep: #831843;
     /* 圆角 */
     --cm-radius-sm: 6px;
     --cm-radius-md: 10px;
@@ -141,7 +144,8 @@ div.stCaption { color: var(--cm-muted); font-size: var(--cm-fs-sm); line-height:
     font-size: var(--cm-fs-sm); font-weight: 600; margin-bottom: 4px;
 }
 .cm-kind-chip.course { background: var(--cm-primary-soft); color: var(--cm-primary); border: 1px solid var(--cm-primary-border); }
-.cm-kind-chip.event  { background: var(--cm-event-bg); color: var(--cm-warn); border: 1px solid var(--cm-event-border); }
+.cm-kind-chip.event  { background: var(--cm-event-bg); color: var(--cm-event); border: 1px solid var(--cm-event-border); }
+.cm-kind-chip.exam   { background: var(--cm-exam-bg); color: var(--cm-exam); border: 1px solid var(--cm-exam-border); }
 
 /* 周课程表：星期 × 时间 网格 */
 .cm-wg-scroll { overflow-x: auto; margin: 12px 0 4px; }
@@ -177,6 +181,7 @@ div.stCaption { color: var(--cm-muted); font-size: var(--cm-fs-sm); line-height:
 .cm-wg-item:hover { box-shadow: var(--cm-shadow-hover); transform: translateY(-1px); }
 .cm-wg-item.course { background: var(--cm-primary-soft); border-left: 3px solid var(--cm-primary); color: var(--cm-primary-deep); }
 .cm-wg-item.event  { background: var(--cm-event-bg); border-left: 3px solid var(--cm-event); color: var(--cm-event-deep); }
+.cm-wg-item.exam   { background: var(--cm-exam-bg); border-left: 3px solid var(--cm-exam); color: var(--cm-exam-deep); }
 /* 名称最多两行，时间与地点单行不省略：保证「名称+时间+地点」都能看见 */
 .cm-wg-name {
     font-weight: 600; display: -webkit-box; -webkit-box-orient: vertical;
@@ -210,6 +215,7 @@ button[data-testid^="stBaseButton"]:hover { box-shadow: var(--cm-shadow-2); }
     }
     .cm-day-item.course { background: var(--cm-primary-soft); border-left: 3px solid var(--cm-primary); color: var(--cm-primary-deep); }
     .cm-day-item.event  { background: var(--cm-event-bg); border-left: 3px solid var(--cm-event); color: var(--cm-event-deep); }
+    .cm-day-item.exam   { background: var(--cm-exam-bg); border-left: 3px solid var(--cm-exam); color: var(--cm-exam-deep); }
     .cm-day-meta { display: block; font-size: var(--cm-fs-sm); font-weight: 400; color: var(--cm-muted-2); margin-top: 2px; }
     .cm-week-nav-label { text-align: left; padding-top: 0; }
 }

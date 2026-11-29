@@ -147,7 +147,7 @@ def sort_by_deadline(rows: list[dict]) -> list[dict]:
 def compute_free_time(day: str, start: str | None = None, end: str | None = None) -> dict:
     """计算指定日期在可用时段 [start, end] 内的空闲时间（确定性计算，不交给模型）。
 
-    不传 start/end 表示全天 00:00-24:00（向后兼容）。课程/日程从数据库读取，
+    不传 start/end 表示全天 00:00-24:00（向后兼容）。课程/日程/考试从数据库读取，
     只扣除与可用时段重叠的分钟数；返回 free_slots 供学习计划按真实空档分配。
     """
     err = validate_date(day)
@@ -168,7 +168,7 @@ def compute_free_time(day: str, start: str | None = None, end: str | None = None
     )
     tasks = db.fetch_tasks(status="todo")
 
-    # 把每条课程/日程换算成 [0,1440] 内的分钟区间（跨午夜的拆成两段）
+    # 把每条课程/日程/考试换算成 [0,1440] 内的分钟区间（跨午夜的拆成两段）
     busy: list[dict] = []
     occupied: list[tuple[int, int]] = []
     for item in schedule:
@@ -351,7 +351,7 @@ def _get_calendar(args: dict) -> dict:
     rows = db.fetch_schedule(week_start=week_start)
     return ok(
         rows,
-        f"{week_start} 所在周查询到 {len(rows)} 条课程/日程",
+        f"{week_start} 所在周查询到 {len(rows)} 条课程/日程/考试",
         "get_calendar", False,
     )
 

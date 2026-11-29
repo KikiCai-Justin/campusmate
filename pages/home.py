@@ -1,6 +1,6 @@
 """首页：个人控制台——今日概览、接下来、今日建议、快捷操作与当日安排。
 
-数据全部来自本地 SQLite 数据库：课程/日程、任务、学习记录均为真实录入内容，
+数据全部来自本地 SQLite 数据库：课程/日程/考试、任务、学习记录均为真实录入内容，
 不展示任何示例或伪造数据。今日建议由 services.suggestion 基于真实记录推导，
 不调用大模型、不需要 API Key，也不会臆造空闲时间。
 """
@@ -103,7 +103,9 @@ def _render_next(today: date) -> None:
             unsafe_allow_html=True,
         )
         return
-    kind_cn = {"course": "课程", "event": "日程", "task": "任务"}.get(item["kind"], "安排")
+    kind_cn = {
+        "course": "课程", "event": "日程", "exam": "考试", "task": "任务",
+    }.get(item["kind"], "安排")
     body = (
         f'<div class="cm-next-name">{html.escape(item["name"])}</div>'
         f'<div class="cm-next-meta"><span class="cm-tag">{html.escape(kind_cn)}</span>'

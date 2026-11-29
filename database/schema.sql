@@ -28,18 +28,21 @@ CREATE TABLE IF NOT EXISTS chat_messages (
     created_at TEXT NOT NULL
 );
 
--- 课程与日程共表：kind='course' 课程，kind='event' 日程。
+-- 课程、日程与考试共表：kind='course' 课程，'event' 日程，'exam' 考试。
+-- week_parity：'all' 每周，'odd' 单周，'even' 双周；基准周存 app_settings.semester_start。
 CREATE TABLE IF NOT EXISTS courses (
     course_id  INTEGER PRIMARY KEY AUTOINCREMENT,
     kind       TEXT NOT NULL DEFAULT 'course'
-               CHECK (kind IN ('course', 'event')),
+               CHECK (kind IN ('course', 'event', 'exam')),
     name       TEXT NOT NULL,
     weekday    INTEGER NOT NULL CHECK (weekday BETWEEN 1 AND 7),
     start_time TEXT NOT NULL,   -- 'HH:MM'
     end_time   TEXT NOT NULL,   -- 'HH:MM'
     location   TEXT,
     note       TEXT,
-    week_start TEXT                     -- 所属周星期一 'YYYY-MM-DD'；NULL 表示每周重复
+    week_start TEXT,                    -- 所属周星期一 'YYYY-MM-DD'；NULL 表示每周重复
+    week_parity TEXT NOT NULL DEFAULT 'all'
+               CHECK (week_parity IN ('all', 'odd', 'even'))
 );
 
 -- 学习记录：真实学习时长由用户主动录入或计时器结束生成，不自动伪造。

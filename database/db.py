@@ -28,8 +28,11 @@ VALID_STATUSES = ("todo", "done")
 # 日程白名单：update_schedule_by_id 只允许更新这些字段。
 SCHEDULE_UPDATABLE_FIELDS = (
     "kind", "name", "weekday", "start_time", "end_time", "location", "note", "week_start",
+    "week_parity",
 )
-VALID_SCHEDULE_KINDS = ("course", "event")
+VALID_SCHEDULE_KINDS = ("course", "event", "exam")
+VALID_WEEK_PARITIES = ("all", "odd", "even")
+SEMESTER_START_KEY = "semester_start"
 
 
 @contextmanager
@@ -65,6 +68,11 @@ def init_db(path: str | Path | None = None) -> Path:
         if "week_start" not in course_columns:
             # 老库补列：NULL 代表「每周重复」，旧数据语义保持不变
             conn.execute("ALTER TABLE courses ADD COLUMN week_start TEXT")
+        if "week_parity" not in course_columns:
+            # 老库补列：'all' 代表每周，旧数据周次语义保持不变
+            conn.execute(
+                "ALTER TABLE courses ADD COLUMN week_parity TEXT NOT NULL DEFAULT 'all'"
+            )
         session_columns = {row[1] for row in conn.execute("PRAGMA table_info(study_sessions)")}
         if "task_id" not in session_columns:
             conn.execute("ALTER TABLE study_sessions ADD COLUMN task_id INTEGER")
@@ -151,6 +159,14 @@ def week_start_of(value: date | str | None = None) -> str:
     return (value - timedelta(days=value.weekday())).isoformat()
 
 
+def week_parity_of(week_start: str, semester_start: str) -> str:
+    """某周相对学期第一周的周次：第 1/3/5 周为单周，第 2/4/6 周为双周。"""
+    current = date.fromisoformat(week_start) if isinstance(week_start, str) else week_start
+    base = date.fromisoformat(semester_start) if isinstance(semester_start, str) else semester_start
+    index = (current - base).days // 7
+    return "odd" if index % 2 == 0 else "even"
+
+
 def fetch_schedule(
     weekday: int | None = None,
     kind: str | None = None,
@@ -160,6 +176,8 @@ def fetch_schedule(
 
     week_start 为某周星期一时，返回「每周重复(week_start IS NULL) + 该周专属」，
     这样旧数据与真实周切换可以共存；不传则返回全部，保持旧行为兼容。
+    设置学期第一周后，每周重复的条目还会按单双周过滤；指定具体周的条目
+    只在那一周出现，不受单双周限制。所有调用方（首页、AI、建议）共用此口径。
     """
     clauses, params = [], []
     if weekday is not None:
@@ -171,6 +189,14 @@ def fetch_schedule(
     if week_start is not None:
         clauses.append("(week_start IS NULL OR week_start = ?)")
         params.append(week_start)
+        anchor = get_setting(SEMESTER_START_KEY)
+        if anchor:
+            # 指定具体周的条目不受单双周限制；每周重复的条目按基准周过滤
+            clauses.append(
+                "(week_start = ? OR week_parity IS NULL OR week_parity = 'all' "
+                "OR week_parity = ?)"
+            )
+            params.extend([week_start, week_parity_of(week_start, anchor)])
     where = "WHERE " + " AND ".join(clauses) if clauses else ""
     return query(
         f"SELECT * FROM courses {where} ORDER BY weekday, start_time, course_id",
@@ -202,11 +228,13 @@ def _validate_hhmm(value) -> str | None:
 def validate_schedule(
     kind: str, name: str, weekday, start_time: str, end_time: str,
     location: str | None = None, note: str | None = None,
-    week_start: str | None = None,
+    week_start: str | None = None, week_parity: str = "all",
 ) -> str | None:
     """校验课程/日程字段，返回 None 表示通过，否则返回中文错误说明。"""
     if kind not in VALID_SCHEDULE_KINDS:
         return f"类型必须是 {', '.join(VALID_SCHEDULE_KINDS)} 之一"
+    if week_parity not in VALID_WEEK_PARITIES:
+        return f"周次必须是 {', '.join(VALID_WEEK_PARITIES)} 之一"
     if not isinstance(name, str) or not name.strip():
         return "名称不能为空"
     if len(name.strip()) > 100:
@@ -333,24 +361,28 @@ def delete_task(task_id: int) -> bool:
 def insert_schedule(
     name: str, weekday: int, start_time: str, end_time: str,
     kind: str = "course", location: str | None = None, note: str | None = None,
-    week_start: str | None = None,
+    week_start: str | None = None, week_parity: str = "all",
 ) -> dict:
-    """创建课程/日程，返回含真实 course_id 的完整行；校验失败抛 ValueError。
+    """创建课程/日程/考试，返回含真实 course_id 的完整行；校验失败抛 ValueError。
 
     week_start=None 表示每周重复；传入某周星期一表示仅该周生效。
+    week_parity 为 odd/even 时，若尚未设置学期第一周，自动以 week_start 或本周为基准。
     """
     error = validate_schedule(
-        kind, name, weekday, start_time, end_time, location, note, week_start
+        kind, name, weekday, start_time, end_time, location, note, week_start,
+        week_parity,
     )
     if error:
         raise ValueError(error)
+    if week_parity != "all":
+        set_semester_start_if_absent(week_start or week_start_of())
     cur = execute(
         "INSERT INTO courses "
-        "(kind, name, weekday, start_time, end_time, location, note, week_start) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        "(kind, name, weekday, start_time, end_time, location, note, week_start, week_parity) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
         (
             kind, name.strip(), weekday, start_time.strip(), end_time.strip(),
-            location, note, week_start,
+            location, note, week_start, week_parity,
         ),
     )
     row = get_schedule(cur["lastrowid"])
@@ -376,10 +408,14 @@ def update_schedule_by_id(course_id: int, changes: dict) -> dict | None:
     error = validate_schedule(
         merged["kind"], merged["name"], merged["weekday"],
         merged["start_time"], merged["end_time"], merged["location"], merged["note"],
-        merged["week_start"],
+        merged["week_start"], merged["week_parity"],
     )
     if error:
         raise ValueError(error)
+    if merged["week_parity"] != "all":
+        set_semester_start_if_absent(
+            merged["week_start"] or current.get("week_start") or week_start_of()
+        )
 
     fields = list(changes)
     values = [changes[name] for name in fields]
@@ -653,9 +689,9 @@ def cancel_study_timer(now: datetime | None = None) -> bool:
         return True
 
 
-# ============ 用户设置（目标学习时长） ============
+# ============ 用户设置（学习目标、单双周基准） ============
 
-ALLOWED_SETTING_KEYS = ("weekly_study_goal_minutes",)
+ALLOWED_SETTING_KEYS = ("weekly_study_goal_minutes", SEMESTER_START_KEY)
 
 
 def get_setting(key: str, default: str | None = None) -> str | None:
@@ -667,20 +703,50 @@ def get_setting(key: str, default: str | None = None) -> str | None:
 
 
 def set_setting(key: str, value: str | int | None) -> None:
-    """写入白名单设置；value=None 表示删除该项。"""
+    """写入白名单设置；value=None 表示删除该项。
+
+    学习目标只接受 0-100000 的整数；学期第一周只接受 YYYY-MM-DD 的星期一。
+    """
     if key not in ALLOWED_SETTING_KEYS:
         raise ValueError("不支持的设置项")
     if value is None:
         execute("DELETE FROM app_settings WHERE key = ?", (key,))
         return
     text = str(value)
-    if not text.isdigit() or int(text) > 100000:
+    if key == SEMESTER_START_KEY:
+        try:
+            parsed = date.fromisoformat(text)
+        except ValueError as exc:
+            raise ValueError("学期第一周格式应为 YYYY-MM-DD（星期一）") from exc
+        if parsed.weekday() != 0:
+            raise ValueError("学期第一周必须是星期一")
+    elif not text.isdigit() or int(text) > 100000:
         raise ValueError("设置值必须是 0 至 100000 的整数")
     execute(
         "INSERT INTO app_settings (key, value) VALUES (?, ?) "
         "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
         (key, text),
     )
+
+
+def get_semester_start() -> str | None:
+    """读取学期第一周（YYYY-MM-DD 星期一）；未设置返回 None。"""
+    return get_setting(SEMESTER_START_KEY)
+
+
+def set_semester_start(value: str) -> None:
+    """设置学期第一周；自动归一到那一周的星期一。"""
+    try:
+        parsed = date.fromisoformat(value) if isinstance(value, str) else value
+    except (ValueError, TypeError) as exc:
+        raise ValueError("学期第一周格式应为 YYYY-MM-DD（星期一）") from exc
+    set_setting(SEMESTER_START_KEY, week_start_of(parsed))
+
+
+def set_semester_start_if_absent(value: str) -> None:
+    """首次出现单双周条目时自动建立基准，避免「设了却不生效」。"""
+    if get_semester_start() is None:
+        set_semester_start(value)
 
 
 # ============ 导出与备份 ============
