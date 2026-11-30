@@ -128,3 +128,58 @@ A：可以，每人注册自己的账号，数据互相隔离。但主要针对�
 ## 九、部署记录
 
 - 2026-11-29：日程管理新增考试类型与课程单双周选项，提交新版本以触发云端重新部署。
+- 2026-11-30：AI 助手接入多服务商真实模型，新增配置自检与连通性测试；保存 Secrets 会强制重启应用。
+
+---
+
+## 十、接入真实大模型（可选）
+
+不配置时云端跑的是 **Mock 离线模拟**：AI 助手、工具助手、学习复盘都是规则式回复，不花钱也不需要密钥。想用真实模型，按下面做。
+
+### 1. 在原来的 Secrets 里追加，不要删已有内容
+
+回到第四节的 **Settings → Secrets**，**保留**数据仓库那三行，在下面追加：
+
+```toml
+CAMPUSMATE_LLM = "real"
+CAMPUSMATE_PROVIDER = "deepseek"
+CAMPUSMATE_DEEPSEEK_API_KEY = "你的密钥"
+```
+
+有三家密钥就都填上，之后可以在网页里临时切换：
+
+```toml
+CAMPUSMATE_ZHIPU_API_KEY = "智谱的密钥"
+CAMPUSMATE_QWEN_API_KEY = "通义的密钥"
+```
+
+`CAMPUSMATE_PROVIDER` 可填 `deepseek` / `zhipu` / `qwen` / `openai`。**接口地址和模型名会自动匹配内置预设**，不用手抄。四家预设：
+
+| PROVIDER | 接口 | 默认模型 |
+| --- | --- | --- |
+| deepseek | `https://api.deepseek.com/v1` | `deepseek-chat` |
+| zhipu | `https://open.bigmodel.cn/api/paas/v4` | `glm-4-plus` |
+| qwen | `https://dashscope.aliyuncs.com/compatible-mode/v1` | `qwen-plus` |
+| openai | `https://api.openai.com/v1` | `gpt-4o-mini` |
+
+### 2. 点 Save 就生效，也会顺带刷新网页版本
+
+点 **Save** 后 Streamlit Cloud 会**强制重启应用并重新拉取 GitHub 上的最新代码**。所以如果网页一直停在旧版本、看不到新功能，这一步同时就把它刷成最新版了，不用另外找 Rebuild。
+
+重启完成后打开 **AI 助手** 页 → 展开 **「🔎 AI 配置自检」**：
+
+- 显示 **🟢 真实模型** = 已接入；显示 ⚪ Mock 离线模拟 = 还没生效
+- **构建版本**（如 `2026-11-30a`）= 云端当前跑的是哪版代码，和本地对一下就知道有没有更新成功
+- 点 **「🔌 测试连通性」** 会真发一条测试消息，返回「连通成功」即配置无误
+- 下拉框可**临时切换服务商**，只影响本次会话；要永久生效改 `CAMPUSMATE_PROVIDER`
+
+### 3. 本地怎么配
+
+把项目里的 `.env.example` 复制成 `.env`，按文件里的说明填好，重启本地网页即可。`.env` 已被 `.gitignore` 忽略，不会被提交。
+
+### 4. 安全提醒
+
+- 密钥只放进 **Streamlit Secrets** 和本地 **.env**，绝不写进代码、绝不提交到 GitHub（代码仓库是公开的）。
+- 页面上只显示「已配置 / 未配置」和来源，不显示密钥本身；报错信息也会自动脱敏。
+- 想临时关掉真实模型：把 `CAMPUSMATE_LLM` 改成 `mock` 并保存即可，不用删密钥。
+- 密钥泄露了就立刻去服务商后台撤销并重新生成一个，再更新 Secrets。

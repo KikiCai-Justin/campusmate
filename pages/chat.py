@@ -24,7 +24,12 @@ from agent.extract import (
     json_to_draft,
     normalize_task_draft,
 )
-from agent.llm import build_llm
+from agent.llm import (
+    PROVIDERS,
+    build_llm,
+    describe_config,
+    test_connection,
+)
 from database import db
 from pages.ui import PRIORITY_CN, inject_css, notify_error, notify_success
 from services.datetime_cn import cn_datetime
@@ -37,18 +42,31 @@ MODE_LABELS = {
 }
 
 
+def _provider_override() -> str | None:
+    """页面上临时切换的服务商；未切换时跟随配置文件。"""
+    return st.session_state.get("chat_provider")
+
+
+def _cache_key(base: str) -> str:
+    """默认配置沿用原始键（保持向后兼容），临时切换服务商才加后缀。"""
+    provider = _provider_override()
+    return base if provider is None else f"{base}::{provider}"
+
+
 def _llm_instance():
-    """缓存 LLM 实例，避免每次交互重建客户端。"""
-    if "llm_instance" not in st.session_state:
-        st.session_state["llm_instance"] = build_llm()
-    return st.session_state["llm_instance"]
+    """缓存 LLM 实例；切换服务商时用独立缓存键，避免串用旧客户端。"""
+    key = _cache_key("llm_instance")
+    if key not in st.session_state:
+        st.session_state[key] = build_llm(provider=_provider_override())
+    return st.session_state[key]
 
 
 def _agent_instance() -> Agent:
     """缓存 Agent，确认后 resume 必须用同一个实例。"""
-    if "agent_instance" not in st.session_state:
-        st.session_state["agent_instance"] = Agent(llm=_llm_instance())
-    return st.session_state["agent_instance"]
+    key = _cache_key("agent_instance")
+    if key not in st.session_state:
+        st.session_state[key] = Agent(llm=_llm_instance())
+    return st.session_state[key]
 
 
 def _feedback(kind: str, text: str) -> None:
@@ -230,6 +248,51 @@ def _handle_agent_input(user_text: str) -> None:
     st.rerun()
 
 
+def _render_config_check() -> None:
+    """AI 配置自检：显示脱敏摘要、可临时切换服务商、一键测连通。"""
+    cfg = describe_config(_provider_override())
+    with st.expander("🔎 AI 配置自检", expanded=False):
+        badge = "🟢 真实模型" if cfg["mode"] == "real" else "⚪ Mock 离线模拟"
+        st.write(f"- 运行模式：**{badge}**")
+        st.write(f"- 当前服务商：**{cfg['provider_label']}**")
+        st.write(f"- 模型：`{cfg['model']}`")
+        st.write(f"- 接口：`{cfg['base_url']}`")
+        st.write(f"- API Key：**{'已配置' if cfg['key_configured'] else '未配置'}**"
+                 + (f"（来源：{cfg['key_source']}）" if cfg["key_configured"] else ""))
+        st.caption(f"构建版本：{cfg['build_tag']}　｜　密钥只从环境变量、.env 或 Streamlit secrets 读取，不会显示在页面上。")
+
+        options = list(cfg["available_providers"])
+        if options:
+            labels = {
+                name: (PROVIDERS.get(name, {}).get("label", "自定义端点") + "（已配置 Key）")
+                for name in options
+            }
+            # effective 是「当前真正生效」的服务商；只有用户改了下拉才写 override，
+            # 避免首次渲染就误触发 rerun。
+            effective = _provider_override() or cfg["provider"]
+            current = effective if effective in options else options[0]
+            chosen = st.selectbox(
+                "临时切换服务商", options=options, index=options.index(current),
+                format_func=lambda v: labels[v], key="chat_provider_select",
+                help="只影响本次会话；要永久生效请改配置里的 CAMPUSMATE_PROVIDER。",
+            )
+            if chosen != effective:
+                st.session_state["chat_provider"] = chosen
+                # 换服务商后旧的待确认状态不能交给新 Agent 去 resume
+                st.session_state.pop("agent_pending", None)
+                st.session_state["chat_feedback"] = (
+                    "success", f"已临时切换到 {labels[chosen]}"
+                )
+                st.rerun()
+        else:
+            st.info("还没有检测到任何服务商的 API Key。配置好之后这里会出现可切换的服务商。")
+
+        if st.button("🔌 测试连通性", key="chat_ping_btn"):
+            with st.spinner("正在向模型发送一条测试消息…"):
+                ok, message = test_connection(_provider_override())
+            (st.success if ok else st.error)(message)
+
+
 def chat_page() -> None:
     inject_css()
     st.title("AI 助手")
@@ -244,15 +307,7 @@ def chat_page() -> None:
     else:
         st.caption("当前只识别任务信息并展示草稿，不会写入任务表。")
 
-    llm = _llm_instance()
-    mode_label = "Mock（离线模拟）" if getattr(llm, "mode", "") == "mock" else "真实 API"
-    with st.expander("ℹ️ 当前配置", expanded=False):
-        st.write(f"- 模式：**{mode_label}**")
-        if getattr(llm, "mode", "") == "real":
-            st.write(f"- 模型：`{llm.model}`")
-            st.write(f"- 接口：`{llm.base_url}`")
-        st.caption("API Key 从环境变量、.env 或 Streamlit secrets 读取，不会显示在页面上。")
-
+    _render_config_check()
     st.divider()
 
     if st.button("🧹 清空对话历史"):
@@ -265,8 +320,13 @@ def chat_page() -> None:
         with confirm_l:
             if st.button("确认清空", type="primary"):
                 clear = db.clear_chat_messages()
-                st.session_state.pop("llm_instance", None)
-                st.session_state.pop("agent_instance", None)
+                for key in [
+                    k for k in st.session_state
+                    if k in ("llm_instance", "agent_instance")
+                    or k.startswith("llm_instance::")
+                    or k.startswith("agent_instance::")
+                ]:
+                    st.session_state.pop(key, None)
                 st.session_state.pop("agent_pending", None)
                 st.session_state.pop("pending_clear_chat", None)
                 st.session_state.pop("chat_feedback", None)

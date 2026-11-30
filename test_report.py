@@ -399,29 +399,41 @@ def test_goal_status_and_setting(testdb):
     assert db.get_setting("weekly_study_goal_minutes") is None
 
 
-def test_snapshot_contains_analysis_and_sufficiency(testdb):
-    today = date(2026, 11, 27)
-    db.insert_study_session(60, "2026-11-26")
-    db.insert_study_session(60, "2026-11-27")
+def _seed_week_data(today: date) -> int:
+    """在 today 所在周内写入两条不同日期的学习记录 + 一条新任务。
+
+    返回「本月」应统计到的分钟数：跨月时上周/下周那天不属于本月，
+    断言要按真实口径算，不能写死。用 today 动态构造可避免跨周后测试失效。
+    """
+    days = [report.week_start(today) + timedelta(days=i) for i in range(2)]
+    for day in days:
+        db.insert_study_session(60, day.isoformat())
     db.insert_task("本周任务")
+    return 60 * sum(
+        d.year == today.year and d.month == today.month for d in days
+    )
+
+
+def test_snapshot_contains_analysis_and_sufficiency(testdb):
+    today = date.today()
+    expected_month = _seed_week_data(today)
     snapshot = report.build_snapshot(today=today)
     assert snapshot["study_week"]["minutes"] == 120
-    assert snapshot["study_month"]["minutes"] == 120
+    assert snapshot["study_month"]["minutes"] == expected_month
     assert len(snapshot["subject_distribution"]) >= 1
     assert snapshot["data_sufficiency"]["sufficient"] is True
 
 
 def test_ai_review_marks_insufficient_data(testdb):
-    empty = report.build_snapshot(today=date(2026, 11, 27))
+    today = date.today()
+    empty = report.build_snapshot(today=today)
     assert empty["data_sufficiency"]["sufficient"] is False
     text = ai_review.generate_weekly_review(empty).text
     assert "【数据不足】" in text
     assert "本周暂无学习记录" in text
 
-    db.insert_study_session(60, "2026-11-26")
-    db.insert_study_session(60, "2026-11-27")
-    db.insert_task("本周任务")
-    enough = report.build_snapshot(today=date(2026, 11, 27))
+    _seed_week_data(today)
+    enough = report.build_snapshot(today=today)
     assert enough["data_sufficiency"]["sufficient"] is True
     assert "【数据不足】" not in ai_review.generate_weekly_review(enough).text
 
